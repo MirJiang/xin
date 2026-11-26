@@ -8,6 +8,8 @@ use std::net::TcpListener;
 mod ai;
 #[path = "../src/core.rs"]
 mod core;
+#[path = "../src/db.rs"]
+mod db;
 #[path = "../src/md.rs"]
 mod md;
 #[path = "../src/search.rs"]

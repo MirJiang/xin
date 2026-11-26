@@ -8,6 +8,7 @@ import {
   Folder,
   FolderPlus,
   Pencil,
+  Table2,
   Trash2,
 } from "lucide-react";
 import { api } from "../api";
@@ -16,17 +17,21 @@ import { useApp } from "../store";
 
 type Draft = { kind: "folder" | "page"; parent: number | null } | null;
 
-export default function Sidebar({ onOpen }: { onOpen: (id: number) => void }) {
-  const { folders, pages, sel, expanded, toggle, set } = useApp();
+export default function Sidebar({ onOpen, onOpenDb }: { onOpen: (id: number) => void; onOpenDb: (id: number) => void }) {
+  const { folders, pages, sel, expanded, toggle, set, dbs, selDb } = useApp();
   const [draft, setDraft] = useState<Draft>(null);
   const [draftName, setDraftName] = useState("");
   const [renaming, setRenaming] = useState<{ kind: "folder" | "page"; id: number } | null>(null);
   const [renameName, setRenameName] = useState("");
 
   const refresh = async () => {
-    const [folders, pages] = await Promise.all([api.folderList(), api.pageList()]);
+    const [folders, pages, dbs] = await Promise.all([
+      api.folderList(),
+      api.pageList(),
+      api.dbList(),
+    ]);
     const cur = useApp.getState().sel;
-    const patch: Partial<ReturnType<typeof useApp.getState>> = { folders, pages };
+    const patch: Partial<ReturnType<typeof useApp.getState>> = { folders, pages, dbs };
     if (cur != null && !pages.some((p) => p.id === cur)) {
       patch.sel = pages[0]?.id ?? null;
     }
@@ -194,6 +199,37 @@ export default function Sidebar({ onOpen }: { onOpen: (id: number) => void }) {
         {folders.length === 0 && pages.length === 0 && !draft && (
           <div className="tree-empty">还没有页面，点右上角 ＋ 新建。</div>
         )}
+      </div>
+      <div className="side-head db-head">
+        <span>数据库</span>
+        <span className="side-head-actions">
+          <button
+            title="新建数据库"
+            onClick={async () => {
+              const name = window.prompt("数据库名称", "新数据库");
+              if (!name) return;
+              const d = await api.dbCreate(name);
+              await refresh();
+              onOpenDb(d.id);
+            }}
+          >
+            <Table2 size={15} />
+          </button>
+        </span>
+      </div>
+      <div className="tree db-tree">
+        {dbs.map((d) => (
+          <div
+            key={"db" + d.id}
+            className={"row db-row" + (selDb === d.id ? " active" : "")}
+            onClick={() => onOpenDb(d.id)}
+          >
+            <Table2 size={15} className="row-ico" />
+            <span className="row-name">{d.name}</span>
+            <span className="row-count">{d.row_count}</span>
+          </div>
+        ))}
+        {dbs.length === 0 && <div className="tree-empty">没有数据库。</div>}
       </div>
     </aside>
   );

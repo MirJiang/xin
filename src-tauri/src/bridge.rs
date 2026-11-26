@@ -35,7 +35,11 @@ fn dispatch(
 ) -> Result<Value, String> {
     let mut c = core.lock().map_err(|e| e.to_string())?;
     match name {
-        "workspace_get" => Ok(json!({ "path": c.cfg.workspace, "default": crate::core::default_workspace().to_string_lossy() })),
+        "workspace_get" => Ok(json!({
+            "path": c.cfg.workspace,
+            "default": crate::core::default_workspace().to_string_lossy(),
+            "missing": c.missing_ws
+        })),
         "workspace_open" | "workspace_create" => {
             let p = gs(args, "path").ok_or("path required")?;
             c.open_workspace(std::path::PathBuf::from(p))?;
@@ -62,6 +66,51 @@ fn dispatch(
             Ok(json!(s.query(gs(args, "text").ok_or("text required")?, g(args, "limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize)?))
         }
         "search_reindex" => { c.reindex()?; Ok(Value::Null) }
+        "db_list" => Ok(json!(c.db_list()?)),
+        "db_create" => Ok(json!(c.db_create(gs(args, "name").ok_or("name required")?)?)),
+        "db_rename" => Ok(json!(c.db_rename(gi(args, "id").ok_or("id required")?, gs(args, "name").ok_or("name required")?)?)),
+        "db_delete" => { c.db_delete(gi(args, "id").ok_or("id required")?)?; Ok(Value::Null) }
+        "db_load" => {
+            let id = gi(args, "id").ok_or("id required")?;
+            let meta = c.db_get(id)?;
+            let rows = c.row_list(id)?;
+            Ok(json!({ "database": meta, "rows": rows }))
+        }
+        "field_create" => Ok(json!(c.field_create(
+            gi(args, "dbId").ok_or("dbId required")?,
+            gs(args, "name").ok_or("name required")?,
+            gs(args, "ty").ok_or("ty required")?,
+            g(args, "config").cloned()
+        )?)),
+        "field_update" => Ok(json!(c.field_update(
+            gi(args, "id").ok_or("id required")?,
+            gs(args, "name"),
+            g(args, "config").cloned()
+        )?)),
+        "field_delete" => { c.field_delete(gi(args, "id").ok_or("id required")?)?; Ok(Value::Null) }
+        "view_update" => Ok(json!(c.view_update(
+            gi(args, "id").ok_or("id required")?,
+            gs(args, "name"),
+            g(args, "config").cloned()
+        )?)),
+        "row_list" => Ok(json!(c.row_list(gi(args, "dbId").ok_or("dbId required")?)?)),
+        "row_create" => Ok(json!(c.row_create(
+            gi(args, "dbId").ok_or("dbId required")?,
+            g(args, "data").cloned()
+        )?)),
+        "row_update" => Ok(json!(c.row_update(
+            gi(args, "id").ok_or("id required")?,
+            g(args, "data").ok_or("data required")?.clone()
+        )?)),
+        "row_patch" => Ok(json!(c.row_patch(
+            gi(args, "id").ok_or("id required")?,
+            g(args, "patch").ok_or("patch required")?.clone()
+        )?)),
+        "row_move" => Ok(json!(c.row_move(
+            gi(args, "id").ok_or("id required")?,
+            gi(args, "sort").ok_or("sort required")?
+        )?)),
+        "row_delete" => { c.row_delete(gi(args, "id").ok_or("id required")?)?; Ok(Value::Null) }
         "settings_get" => Ok(json!(c.cfg)),
         "settings_set" => {
             let cfg: crate::core::Config = serde_json::from_value(g(args, "config").cloned().ok_or("config required")?).map_err(|e| e.to_string())?;

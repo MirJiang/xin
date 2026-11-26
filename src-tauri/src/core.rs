@@ -61,6 +61,8 @@ pub struct Core {
     pub db: Option<Connection>,
     pub ws: Option<PathBuf>,
     pub search: Option<SearchIndex>,
+    /// Configured workspace path that no longer exists on disk (never silently recreated).
+    pub missing_ws: Option<String>,
 }
 
 fn now() -> i64 {
@@ -87,9 +89,16 @@ impl Core {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
-        let mut core = Self { cfg, cfg_path, db: None, ws: None, search: None };
+        let mut core = Self { cfg, cfg_path, db: None, ws: None, search: None, missing_ws: None };
         if let Some(ws) = core.cfg.workspace.clone() {
-            let _ = core.open_workspace(PathBuf::from(ws));
+            if Path::new(&ws).exists() {
+                let _ = core.open_workspace(PathBuf::from(ws));
+            } else {
+                // Do NOT create an empty workspace at a vanished path: the user would silently
+                // lose sight of their real data. Surface it and let them re-pick.
+                core.missing_ws = Some(ws);
+                core.cfg.workspace = None;
+            }
         }
         core
     }
@@ -124,10 +133,12 @@ impl Core {
         )
         .map_err(|e| e.to_string())?;
         let search = SearchIndex::open(&path.join(".app").join("search-index"))?;
+        crate::db::ensure_default_task_db(&db)?;
         self.db = Some(db);
         self.ws = Some(path.clone());
         self.search = Some(search);
         self.cfg.workspace = Some(path.to_string_lossy().to_string());
+        self.missing_ws = None;
         self.save_config()?;
         self.reindex()?;
         Ok(())
@@ -149,6 +160,92 @@ impl Core {
             let _ = s.upsert(p.id, &p.title, &md::blocks_to_text(&blocks));
         }
         Ok(())
+    }
+
+    // ---------- database domain ----------
+
+    pub fn db_list(&self) -> Result<Vec<crate::db::Database>, String> {
+        crate::db::list_databases(self.db()?)
+    }
+    pub fn db_get(&self, id: i64) -> Result<crate::db::Database, String> {
+        crate::db::get_database(self.db()?, id)
+    }
+    pub fn db_create(&self, name: &str) -> Result<crate::db::Database, String> {
+        crate::db::create_database(self.db()?, name, None)
+    }
+    pub fn db_rename(&self, id: i64, name: &str) -> Result<crate::db::Database, String> {
+        crate::db::rename_database(self.db()?, id, name)
+    }
+    pub fn db_delete(&self, id: i64) -> Result<(), String> {
+        crate::db::delete_database(self.db()?, id)
+    }
+    pub fn field_create(&self, db_id: i64, name: &str, ty: &str, config: Option<Value>) -> Result<crate::db::Field, String> {
+        crate::db::create_field(self.db()?, db_id, name, ty, config)
+    }
+    pub fn field_update(&self, id: i64, name: Option<&str>, config: Option<Value>) -> Result<crate::db::Field, String> {
+        crate::db::update_field(self.db()?, id, name, config)
+    }
+    pub fn field_delete(&self, id: i64) -> Result<(), String> {
+        crate::db::delete_field(self.db()?, id)
+    }
+    pub fn view_update(&self, id: i64, name: Option<&str>, config: Option<Value>) -> Result<crate::db::View, String> {
+        crate::db::update_view(self.db()?, id, name, config)
+    }
+    pub fn row_list(&self, db_id: i64) -> Result<Vec<crate::db::Row>, String> {
+        crate::db::list_rows(self.db()?, db_id)
+    }
+    pub fn row_create(&self, db_id: i64, data: Option<Value>) -> Result<crate::db::Row, String> {
+        crate::db::create_row(self.db()?, db_id, data)
+    }
+    pub fn row_update(&self, id: i64, data: Value) -> Result<crate::db::Row, String> {
+        crate::db::update_row(self.db()?, id, data)
+    }
+    pub fn row_patch(&self, id: i64, patch: Value) -> Result<crate::db::Row, String> {
+        crate::db::patch_row(self.db()?, id, patch)
+    }
+    pub fn row_move(&self, id: i64, sort: i64) -> Result<crate::db::Row, String> {
+        crate::db::move_row(self.db()?, id, sort)
+    }
+    pub fn row_get(&self, id: i64) -> Result<crate::db::Row, String> {
+        let conn = self.db()?;
+        conn.query_row(
+            "SELECT id,database_id,data,sort,created,mtime FROM db_row WHERE id=?1",
+            [id],
+            |r| {
+                let data: String = r.get(2)?;
+                Ok(crate::db::Row {
+                    id: r.get(0)?,
+                    database_id: r.get(1)?,
+                    data: serde_json::from_str(&data).unwrap_or(serde_json::json!({})),
+                    sort: r.get(3)?,
+                    created: r.get(4)?,
+                    mtime: r.get(5)?,
+                })
+            },
+        )
+        .map_err(|e| format!("row {id} not found: {e}"))
+    }
+    pub fn row_delete(&self, id: i64) -> Result<(), String> {
+        crate::db::delete_row(self.db()?, id)
+    }
+    /// Default database used by MCP task tools (first database, creating one if absent).
+    pub fn task_db(&self) -> Result<i64, String> {
+        let conn = self.db()?;
+        crate::db::ensure_default_task_db(conn)?;
+        conn.query_row("SELECT id FROM db_meta ORDER BY id LIMIT 1", [], |r| r.get(0))
+            .map_err(|e| e.to_string())
+    }
+    /// Resolve a column by name (or "id") so agents can use human names instead of field ids.
+    pub fn resolve_field(&self, db_id: i64, key: &str) -> Result<Option<i64>, String> {
+        let fields = crate::db::list_fields(self.db()?, db_id)?;
+        if key == "id" {
+            return Ok(None);
+        }
+        Ok(fields
+            .iter()
+            .find(|f| f.name == key)
+            .or_else(|| fields.iter().find(|f| f.name.eq_ignore_ascii_case(key)))
+            .map(|f| f.id))
     }
 
     // ---------- folders ----------

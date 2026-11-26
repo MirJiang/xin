@@ -51,11 +51,75 @@ fn tools() -> Value {
                 "properties": { "query": { "type": "string" }, "limit": { "type": "integer" } },
                 "required": ["query"]
             }
+        },
+        {
+            "name": "db_list",
+            "description": "列出数据库域（表格/看板）及其字段与行数",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "list_tasks",
+            "description": "列出任务（默认『任务』库；可用 status 过滤状态名）",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "db_id": { "type": "integer" }, "status": { "type": "string" } }
+            }
+        },
+        {
+            "name": "create_task",
+            "description": "新建任务。字段用人类可读名作文档 key（如 名称/状态/负责人/优先级/截止日期/已完成），也可用数字字段 id",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "db_id": { "type": "integer" },
+                    "fields": { "type": "object", "description": "如 {\"名称\":\"写报告\",\"状态\":\"进行中\"}" }
+                },
+                "required": ["fields"]
+            }
+        },
+        {
+            "name": "update_task",
+            "description": "更新任务字段（部分更新），或传 delete=true 删除",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "row_id": { "type": "integer" },
+                    "fields": { "type": "object" },
+                    "delete": { "type": "boolean" }
+                },
+                "required": ["row_id"]
+            }
         }
     ])
 }
 
+/// Map agent-friendly field names to field ids; unknown keys are kept as-is.
+fn resolve_task_fields(core: &Core, db_id: i64, fields: &Value) -> Result<Value, String> {
+    let mut out = serde_json::Map::new();
+    if let Some(obj) = fields.as_object() {
+        for (k, v) in obj {
+            match core.resolve_field(db_id, k)? {
+                Some(fid) => {
+                    out.insert(fid.to_string(), v.clone());
+                }
+                None => {
+                    out.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+    Ok(Value::Object(out))
+}
+
 fn call_tool(core: &Core, name: &str, args: &Value) -> Result<Value, String> {
+    if core.ws.is_none() {
+        if let Some(missing) = &core.missing_ws {
+            return Err(format!(
+                "workspace not found: {missing} — fix config.json (workspace) or open a workspace in the app first"
+            ));
+        }
+        return Err("no workspace open — set one in the app first".into());
+    }
     match name {
         "list_pages" => {
             let mut pages = core.page_list()?;
@@ -92,12 +156,58 @@ fn call_tool(core: &Core, name: &str, args: &Value) -> Result<Value, String> {
             let s = core.search.as_ref().ok_or("no workspace open")?;
             Ok(json!(s.query(q, limit)?))
         }
+        "db_list" => Ok(json!(core.db_list()?)),
+        "list_tasks" => {
+            let db_id = match args.get("db_id").and_then(|v| v.as_i64()) {
+                Some(id) => id,
+                None => core.task_db()?,
+            };
+            let meta = core.db_get(db_id)?;
+            let mut rows = core.row_list(db_id)?;
+            if let Some(status) = args.get("status").and_then(|v| v.as_str()) {
+                let status_field = meta.fields.iter().find(|f| f.ty == "select").map(|f| f.id.to_string());
+                if let Some(fid) = status_field {
+                    rows.retain(|r| {
+                        let v = &r.data[&fid];
+                        match v {
+                            Value::String(s) => s == status,
+                            Value::Array(a) => a.iter().any(|x| x.as_str() == Some(status)),
+                            _ => false,
+                        }
+                    });
+                }
+            }
+            Ok(json!({ "database": meta, "rows": rows }))
+        }
+        "create_task" => {
+            let db_id = match args.get("db_id").and_then(|v| v.as_i64()) {
+                Some(id) => id,
+                None => core.task_db()?,
+            };
+            let fields = args.get("fields").ok_or("fields required")?;
+            let data = resolve_task_fields(core, db_id, fields)?;
+            Ok(json!(core.row_create(db_id, Some(data))?))
+        }
+        "update_task" => {
+            let row_id = args.get("row_id").and_then(|v| v.as_i64()).ok_or("row_id required")?;
+            if args.get("delete").and_then(|v| v.as_bool()).unwrap_or(false) {
+                core.row_delete(row_id)?;
+                return Ok(json!({ "deleted": row_id }));
+            }
+            let row = core.row_get(row_id)?;
+            let db_id = row.database_id;
+            let fields = args.get("fields").ok_or("fields required")?;
+            let patch = resolve_task_fields(core, db_id, fields)?;
+            Ok(json!(core.row_patch(row_id, patch)?))
+        }
         _ => Err(format!("unknown tool: {name}")),
     }
 }
 
 pub fn run_stdio(mut core: Core) {
-    if core.ws.is_none() && core.cfg.workspace.is_none() {
+    // Never silently open an unrelated workspace: if the configured one is missing, surface it
+    // on every tool call instead of mixing agent writes into the user's default workspace.
+    if core.ws.is_none() && core.cfg.workspace.is_none() && core.missing_ws.is_none() {
         let _ = core.open_workspace(crate::core::default_workspace());
     }
     let stdin = std::io::stdin();

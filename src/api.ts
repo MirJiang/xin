@@ -37,6 +37,54 @@ export interface Msg {
   content: string;
 }
 
+export type FieldType =
+  | "text"
+  | "number"
+  | "select"
+  | "multi_select"
+  | "date"
+  | "checkbox"
+  | "url";
+
+export interface FieldOption {
+  id: string;
+  name: string;
+  color?: string;
+}
+export interface DbField {
+  id: number;
+  database_id: number;
+  name: string;
+  type: FieldType;
+  config: { options?: FieldOption[] };
+  sort: number;
+}
+export interface DbView {
+  id: number;
+  database_id: number;
+  name: string;
+  type: "grid" | "board";
+  config: { groupBy?: number };
+  sort: number;
+}
+export interface Database {
+  id: number;
+  name: string;
+  created: number;
+  mtime: number;
+  fields: DbField[];
+  views: DbView[];
+  row_count: number;
+}
+export interface DbRow {
+  id: number;
+  database_id: number;
+  data: Record<string, unknown>;
+  sort: number;
+  created: number;
+  mtime: number;
+}
+
 /** In Tauri use IPC; in a plain browser (web dev / CDP tests) use the --bridge HTTP server. */
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 const BRIDGE = "http://127.0.0.1:8788";
@@ -72,7 +120,8 @@ export function onAiEvent(handler: (event: string, payload: unknown) => void): (
 }
 
 export const api = {
-  workspaceGet: () => call<{ path: string | null; default: string }>("workspace_get"),
+  workspaceGet: () =>
+    call<{ path: string | null; default: string; missing?: string | null }>("workspace_get"),
   workspaceOpen: (path: string) => call<{ path: string }>("workspace_open", { path }),
   folderList: () => call<Folder[]>("folder_list"),
   folderCreate: (parentId: number | null, name: string) =>
@@ -101,4 +150,27 @@ export const api = {
   aiChat: (streamId: string, messages: Msg[]) =>
     call<string>("ai_chat", { streamId, messages }),
   aiTask: (task: string, pageId: number) => call<string>("ai_task", { task, pageId }),
+
+  // database domain (P2)
+  dbList: () => call<Database[]>("db_list"),
+  dbCreate: (name: string) => call<Database>("db_create", { name }),
+  dbRename: (id: number, name: string) => call<Database>("db_rename", { id, name }),
+  dbDelete: (id: number) => call<void>("db_delete", { id }),
+  dbLoad: (id: number) => call<{ database: Database; rows: DbRow[] }>("db_load", { id }),
+  fieldCreate: (dbId: number, name: string, ty: FieldType, config?: unknown) =>
+    call<DbField>("field_create", { dbId, name, ty, config }),
+  fieldUpdate: (id: number, name?: string, config?: unknown) =>
+    call<DbField>("field_update", { id, name, config }),
+  fieldDelete: (id: number) => call<void>("field_delete", { id }),
+  viewUpdate: (id: number, name?: string, config?: unknown) =>
+    call<DbView>("view_update", { id, name, config }),
+  rowList: (dbId: number) => call<DbRow[]>("row_list", { dbId }),
+  rowCreate: (dbId: number, data?: Record<string, unknown>) =>
+    call<DbRow>("row_create", { dbId, data }),
+  rowUpdate: (id: number, data: Record<string, unknown>) =>
+    call<DbRow>("row_update", { id, data }),
+  rowPatch: (id: number, patch: Record<string, unknown>) =>
+    call<DbRow>("row_patch", { id, patch }),
+  rowMove: (id: number, sort: number) => call<DbRow>("row_move", { id, sort }),
+  rowDelete: (id: number) => call<void>("row_delete", { id }),
 };

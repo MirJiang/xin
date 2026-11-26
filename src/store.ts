@@ -1,14 +1,18 @@
 import { create } from "zustand";
-import type { Config, Folder, Hit, Msg, Page } from "./api";
+import type { Config, Database, Folder, Hit, Msg, Page } from "./api";
 
 export type View = "editor" | "search";
 
 interface AppState {
   ws: string | null;
   wsDefault: string;
+  wsMissing: string | null;
   folders: Folder[];
   pages: Page[];
+  dbs: Database[];
   sel: number | null;
+  selDb: number | null;
+  selViewId: number | null;
   expanded: Record<number, boolean>;
   view: View;
   query: string;
@@ -25,12 +29,15 @@ interface AppState {
   toggle: (id: number) => void;
 }
 
-export const useApp = create<AppState>((set) => ({
-  ws: null,
+export const useApp = create<AppState>((set) => ({  ws: null,
   wsDefault: "",
+  wsMissing: null,
   folders: [],
   pages: [],
+  dbs: [],
   sel: null,
+  selDb: null,
+  selViewId: null,
   expanded: {},
   view: "editor",
   query: "",
@@ -47,3 +54,7 @@ export const useApp = create<AppState>((set) => ({
   toggle: (id) =>
     set((s) => ({ expanded: { ...s.expanded, [id]: !s.expanded[id] } })),
 }));
+// Dev-only handle so the CDP test route can inspect state (stripped from prod builds).
+if (import.meta.env.DEV && typeof window !== "undefined") {
+  (window as unknown as { __xin?: typeof useApp }).__xin = useApp;
+}

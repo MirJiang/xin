@@ -6,6 +6,9 @@ const path = require("path");
 const EXE = process.argv[2] || path.join(__dirname, "..", "src-tauri", "target", "debug", "xin.exe");
 const WS = process.argv[3] || path.join(process.env.TEMP, "xin-p1-test-ws");
 fs.rmSync(WS, { recursive: true, force: true });
+// The app refuses to recreate a vanished workspace, so create it before pointing config at it.
+fs.mkdirSync(path.join(WS, "pages"), { recursive: true });
+fs.mkdirSync(path.join(WS, ".app"), { recursive: true });
 
 const child = spawn(EXE, ["--mcp"], { stdio: ["pipe", "pipe", "inherit"] });
 let buf = "";
@@ -46,10 +49,27 @@ const assert = (cond, msg) => {
 };
 
 (async () => {
-  // point config workspace at the test dir via settings? MCP uses config; instead open via env-free path:
-  // write config directly (test-only) then restart? simpler: config file is shared; set workspace here.
   const cfgPath = path.join(process.env.APPDATA, "xin", "config.json");
   const savedCfg = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, "utf8") : null;
+  const restore = () => {
+    try {
+      if (savedCfg !== null) fs.writeFileSync(cfgPath, savedCfg);
+      else fs.rmSync(cfgPath, { force: true });
+    } catch {}
+  };
+  process.on("exit", restore);
+  try {
+    await main(cfgPath);
+  } finally {
+    restore();
+  }
+})().catch((e) => {
+  console.error("TEST FAILED:", e.message);
+  try { child.kill(); } catch {}
+  process.exit(1);
+});
+
+async function main(cfgPath) {
   fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
   fs.writeFileSync(cfgPath, JSON.stringify({ workspace: WS, ai: {} }));
   child.kill();
@@ -91,7 +111,10 @@ const assert = (cond, msg) => {
   const init = await rpc2("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "0" } });
   assert(init.result.serverInfo.name === "xin", "initialize handshake");
   const tl = await rpc2("tools/list", {});
-  assert(tl.result.tools.length === 5, "tools/list has 5 tools");
+  const names = tl.result.tools.map((t) => t.name);
+  for (const need of ["list_pages", "read_page", "create_page", "update_page", "search", "list_tasks", "create_task", "update_task"]) {
+    assert(names.includes(need), "tool exposed: " + need);
+  }
 
   const folder = await tool2("create_page", { title: "临时占位" }); // ensure ws exists
   await tool2("update_page", { id: folder.id, markdown: "# 占位\n" });
@@ -130,16 +153,10 @@ const assert = (cond, msg) => {
   console.log("ALL MCP REAL-DATA TESTS PASSED");
   c2.kill();
   await new Promise((r) => setTimeout(r, 900));
-  // restore config
-  if (savedCfg !== null) fs.writeFileSync(cfgPath, savedCfg);
-  else fs.rmSync(cfgPath, { force: true });
+  // config is restored by the caller's finally/exit hook
   for (let i = 0; i < 6; i++) {
     try { fs.rmSync(WS, { recursive: true, force: true }); break; }
     catch { await new Promise((r) => setTimeout(r, 500)); }
   }
   process.exit(0);
-})().catch((e) => {
-  console.error("TEST FAILED:", e.message);
-  try { child.kill(); } catch {}
-  process.exit(1);
-});
+}

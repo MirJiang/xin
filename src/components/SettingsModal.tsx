@@ -5,7 +5,7 @@ import type { Config } from "../api";
 import { useApp } from "../store";
 
 export default function SettingsModal({ onWorkspace }: { onWorkspace: () => void }) {
-  const { config, wsDefault, set } = useApp();
+  const { config, wsDefault, wsMissing, set } = useApp();
   const [cfg, setCfg] = useState<Config | null>(config);
   const [wsPath, setWsPath] = useState(config?.workspace ?? wsDefault);
   const [msg, setMsg] = useState("");
@@ -28,10 +28,8 @@ export default function SettingsModal({ onWorkspace }: { onWorkspace: () => void
 
   const openWs = async () => {
     await api.workspaceOpen(wsPath);
-    set({ config: { ...cfg, workspace: wsPath } });
+    set({ config: { ...cfg, workspace: wsPath }, wsMissing: null, settingsOpen: false });
     onWorkspace();
-    setMsg("工作区已切换");
-    window.setTimeout(() => setMsg(""), 1500);
   };
 
   return (
@@ -44,6 +42,13 @@ export default function SettingsModal({ onWorkspace }: { onWorkspace: () => void
           </button>
         </div>
         <div className="modal-body">
+          {wsMissing && (
+            <div className="ws-missing">
+              原来的工作区不存在了：<code>{wsMissing}</code>
+              <br />
+              已停止自动新建（避免以为数据丢了）。请在下面指定目录后点「打开/创建」。
+            </div>
+          )}
           <label className="field">
             <span>工作区目录</span>
             <div className="field-row">

@@ -1,0 +1,489 @@
+//! Database domain (spec §5 P2): database / field / row / view.
+//! Storage: SQLite tables db_meta / db_field / db_row / db_view inside <ws>/.app/index.sqlite.
+//! Row values are JSON objects keyed by field id: {"12": "文本", "13": ["opt-1"]}.
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Database {
+    pub id: i64,
+    pub name: String,
+    pub created: i64,
+    pub mtime: i64,
+    #[serde(default)]
+    pub fields: Vec<Field>,
+    #[serde(default)]
+    pub views: Vec<View>,
+    #[serde(default)]
+    pub row_count: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Field {
+    pub id: i64,
+    pub database_id: i64,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: String,
+    pub config: Value,
+    pub sort: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct View {
+    pub id: i64,
+    pub database_id: i64,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: String,
+    pub config: Value,
+    pub sort: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Row {
+    pub id: i64,
+    pub database_id: i64,
+    pub data: Value,
+    pub sort: i64,
+    pub created: i64,
+    pub mtime: i64,
+}
+
+pub const FIELD_TYPES: [&str; 7] = ["text", "number", "select", "multi_select", "date", "checkbox", "url"];
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+pub fn ensure_schema(db: &Connection) -> Result<(), String> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS db_meta(
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           name TEXT NOT NULL,
+           created INTEGER NOT NULL,
+           mtime INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS db_field(
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           database_id INTEGER NOT NULL,
+           name TEXT NOT NULL,
+           type TEXT NOT NULL,
+           config TEXT NOT NULL DEFAULT '{}',
+           sort INTEGER NOT NULL DEFAULT 0);
+         CREATE TABLE IF NOT EXISTS db_row(
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           database_id INTEGER NOT NULL,
+           data TEXT NOT NULL DEFAULT '{}',
+           sort INTEGER NOT NULL DEFAULT 0,
+           created INTEGER NOT NULL,
+           mtime INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS db_view(
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           database_id INTEGER NOT NULL,
+           name TEXT NOT NULL,
+           type TEXT NOT NULL,
+           config TEXT NOT NULL DEFAULT '{}',
+           sort INTEGER NOT NULL DEFAULT 0);
+         CREATE INDEX IF NOT EXISTS idx_field_db ON db_field(database_id);
+         CREATE INDEX IF NOT EXISTS idx_row_db ON db_row(database_id);
+         CREATE INDEX IF NOT EXISTS idx_view_db ON db_view(database_id);",
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn opt_status_options() -> Value {
+    json!({ "options": [
+        { "id": "todo", "name": "待办", "color": "#94a3b8" },
+        { "id": "doing", "name": "进行中", "color": "#4f46e5" },
+        { "id": "done", "name": "已完成", "color": "#16a34a" }
+    ]})
+}
+
+fn opt_priority_options() -> Value {
+    json!({ "options": [
+        { "id": "p0", "name": "高", "color": "#dc2626" },
+        { "id": "p1", "name": "中", "color": "#f59e0b" },
+        { "id": "p2", "name": "低", "color": "#64748b" }
+    ]})
+}
+
+pub fn list_databases(db: &Connection) -> Result<Vec<Database>, String> {
+    let mut st = db
+        .prepare("SELECT id,name,created,mtime FROM db_meta ORDER BY id")
+        .map_err(|e| e.to_string())?;
+    let metas: Vec<(i64, String, i64, i64)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for (id, name, created, mtime) in metas {
+        out.push(Database {
+            id,
+            name,
+            created,
+            mtime,
+            fields: list_fields(db, id)?,
+            views: list_views(db, id)?,
+            row_count: row_count(db, id)?,
+        });
+    }
+    Ok(out)
+}
+
+pub fn get_database(db: &Connection, id: i64) -> Result<Database, String> {
+    let (name, created, mtime) = db
+        .query_row("SELECT name,created,mtime FROM db_meta WHERE id=?1", [id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+        })
+        .map_err(|e| format!("database {id} not found: {e}"))?;
+    Ok(Database {
+        id,
+        name,
+        created,
+        mtime,
+        fields: list_fields(db, id)?,
+        views: list_views(db, id)?,
+        row_count: row_count(db, id)?,
+    })
+}
+
+fn touch(db: &Connection, id: i64) -> Result<(), String> {
+    db.execute("UPDATE db_meta SET mtime=?1 WHERE id=?2", params![now(), id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Creates a database with the given fields; if `fields` is empty uses the default task schema.
+pub fn create_database(db: &Connection, name: &str, fields: Option<Vec<(String, String, Value)>>) -> Result<Database, String> {
+    let t = now();
+    db.execute("INSERT INTO db_meta(name,created,mtime) VALUES(?1,?2,?2)", params![name, t])
+        .map_err(|e| e.to_string())?;
+    let id = db.last_insert_rowid();
+    let field_defs = fields.unwrap_or_else(|| {
+        vec![
+            ("名称".to_string(), "text".to_string(), json!({})),
+            ("状态".to_string(), "select".to_string(), opt_status_options()),
+            ("负责人".to_string(), "text".to_string(), json!({})),
+            ("优先级".to_string(), "select".to_string(), opt_priority_options()),
+            ("截止日期".to_string(), "date".to_string(), json!({})),
+            ("已完成".to_string(), "checkbox".to_string(), json!({})),
+        ]
+    });
+    for (i, (fname, ftype, cfg)) in field_defs.iter().enumerate() {
+        db.execute(
+            "INSERT INTO db_field(database_id,name,type,config,sort) VALUES(?1,?2,?3,?4,?5)",
+            params![id, fname, ftype, cfg.to_string(), i as i64],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    let status_field = list_fields(db, id)?
+        .into_iter()
+        .find(|f| f.ty == "select")
+        .map(|f| f.id)
+        .unwrap_or(0);
+    db.execute(
+        "INSERT INTO db_view(database_id,name,type,config,sort) VALUES(?1,'表格','grid','{}',0)",
+        params![id],
+    )
+    .map_err(|e| e.to_string())?;
+    db.execute(
+        "INSERT INTO db_view(database_id,name,type,config,sort) VALUES(?1,'看板','board',?2,1)",
+        params![id, json!({ "groupBy": status_field }).to_string()],
+    )
+    .map_err(|e| e.to_string())?;
+    get_database(db, id)
+}
+
+pub fn rename_database(db: &Connection, id: i64, name: &str) -> Result<Database, String> {
+    db.execute("UPDATE db_meta SET name=?1, mtime=?2 WHERE id=?3", params![name, now(), id])
+        .map_err(|e| e.to_string())?;
+    get_database(db, id)
+}
+
+pub fn delete_database(db: &Connection, id: i64) -> Result<(), String> {
+    db.execute("DELETE FROM db_row WHERE database_id=?1", [id]).map_err(|e| e.to_string())?;
+    db.execute("DELETE FROM db_field WHERE database_id=?1", [id]).map_err(|e| e.to_string())?;
+    db.execute("DELETE FROM db_view WHERE database_id=?1", [id]).map_err(|e| e.to_string())?;
+    db.execute("DELETE FROM db_meta WHERE id=?1", [id]).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ---------- fields ----------
+
+fn row_to_field(r: &rusqlite::Row) -> rusqlite::Result<Field> {
+    let cfg: String = r.get(4)?;
+    Ok(Field {
+        id: r.get(0)?,
+        database_id: r.get(1)?,
+        name: r.get(2)?,
+        ty: r.get(3)?,
+        config: serde_json::from_str(&cfg).unwrap_or(json!({})),
+        sort: r.get(5)?,
+    })
+}
+
+pub fn list_fields(db: &Connection, database_id: i64) -> Result<Vec<Field>, String> {
+    let mut st = db
+        .prepare("SELECT id,database_id,name,type,config,sort FROM db_field WHERE database_id=?1 ORDER BY sort,id")
+        .map_err(|e| e.to_string())?;
+    let rows = st.query_map([database_id], |r| row_to_field(r)).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+pub fn create_field(db: &Connection, database_id: i64, name: &str, ty: &str, config: Option<Value>) -> Result<Field, String> {
+    if !FIELD_TYPES.contains(&ty) {
+        return Err(format!("unsupported field type: {ty} (allowed: {})", FIELD_TYPES.join(",")));
+    }
+    let next: i64 = db
+        .query_row("SELECT COALESCE(MAX(sort)+1,0) FROM db_field WHERE database_id=?1", [database_id], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    db.execute(
+        "INSERT INTO db_field(database_id,name,type,config,sort) VALUES(?1,?2,?3,?4,?5)",
+        params![database_id, name, ty, config.unwrap_or(json!({})).to_string(), next],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = db.last_insert_rowid();
+    touch(db, database_id)?;
+    db.query_row(
+        "SELECT id,database_id,name,type,config,sort FROM db_field WHERE id=?1",
+        [id],
+        |r| row_to_field(r),
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub fn update_field(db: &Connection, id: i64, name: Option<&str>, config: Option<Value>) -> Result<Field, String> {
+    if let Some(n) = name {
+        db.execute("UPDATE db_field SET name=?1 WHERE id=?2", params![n, id]).map_err(|e| e.to_string())?;
+    }
+    if let Some(c) = config {
+        db.execute("UPDATE db_field SET config=?1 WHERE id=?2", params![c.to_string(), id])
+            .map_err(|e| e.to_string())?;
+    }
+    db.query_row(
+        "SELECT id,database_id,name,type,config,sort FROM db_field WHERE id=?1",
+        [id],
+        |r| row_to_field(r),
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub fn delete_field(db: &Connection, id: i64) -> Result<(), String> {
+    db.execute("DELETE FROM db_field WHERE id=?1", [id]).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ---------- views ----------
+
+fn row_to_view(r: &rusqlite::Row) -> rusqlite::Result<View> {
+    let cfg: String = r.get(4)?;
+    Ok(View {
+        id: r.get(0)?,
+        database_id: r.get(1)?,
+        name: r.get(2)?,
+        ty: r.get(3)?,
+        config: serde_json::from_str(&cfg).unwrap_or(json!({})),
+        sort: r.get(5)?,
+    })
+}
+
+pub fn list_views(db: &Connection, database_id: i64) -> Result<Vec<View>, String> {
+    let mut st = db
+        .prepare("SELECT id,database_id,name,type,config,sort FROM db_view WHERE database_id=?1 ORDER BY sort,id")
+        .map_err(|e| e.to_string())?;
+    let rows = st.query_map([database_id], |r| row_to_view(r)).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+pub fn update_view(db: &Connection, id: i64, name: Option<&str>, config: Option<Value>) -> Result<View, String> {
+    if let Some(n) = name {
+        db.execute("UPDATE db_view SET name=?1 WHERE id=?2", params![n, id]).map_err(|e| e.to_string())?;
+    }
+    if let Some(c) = config {
+        db.execute("UPDATE db_view SET config=?1 WHERE id=?2", params![c.to_string(), id])
+            .map_err(|e| e.to_string())?;
+    }
+    db.query_row(
+        "SELECT id,database_id,name,type,config,sort FROM db_view WHERE id=?1",
+        [id],
+        |r| row_to_view(r),
+    )
+    .map_err(|e| e.to_string())
+}
+
+// ---------- rows ----------
+
+fn row_to_row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
+    let data: String = r.get(2)?;
+    Ok(Row {
+        id: r.get(0)?,
+        database_id: r.get(1)?,
+        data: serde_json::from_str(&data).unwrap_or(json!({})),
+        sort: r.get(3)?,
+        created: r.get(4)?,
+        mtime: r.get(5)?,
+    })
+}
+
+fn row_count(db: &Connection, database_id: i64) -> Result<i64, String> {
+    db.query_row("SELECT COUNT(1) FROM db_row WHERE database_id=?1", [database_id], |r| r.get(0))
+        .map_err(|e| e.to_string())
+}
+
+pub fn list_rows(db: &Connection, database_id: i64) -> Result<Vec<Row>, String> {
+    let mut st = db
+        .prepare("SELECT id,database_id,data,sort,created,mtime FROM db_row WHERE database_id=?1 ORDER BY sort,id")
+        .map_err(|e| e.to_string())?;
+    let rows = st.query_map([database_id], |r| row_to_row(r)).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+pub fn create_row(db: &Connection, database_id: i64, data: Option<Value>) -> Result<Row, String> {
+    let t = now();
+    let next: i64 = db
+        .query_row("SELECT COALESCE(MAX(sort)+1,0) FROM db_row WHERE database_id=?1", [database_id], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let payload = data.unwrap_or(json!({}));
+    db.execute(
+        "INSERT INTO db_row(database_id,data,sort,created,mtime) VALUES(?1,?2,?3,?4,?4)",
+        params![database_id, payload.to_string(), next, t],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = db.last_insert_rowid();
+    touch(db, database_id)?;
+    db.query_row(
+        "SELECT id,database_id,data,sort,created,mtime FROM db_row WHERE id=?1",
+        [id],
+        |r| row_to_row(r),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Full-row replace (UI grid cell edit sends the merged data object).
+pub fn update_row(db: &Connection, id: i64, data: Value) -> Result<Row, String> {
+    db.execute(
+        "UPDATE db_row SET data=?1, mtime=?2 WHERE id=?3",
+        params![data.to_string(), now(), id],
+    )
+    .map_err(|e| e.to_string())?;
+    db.query_row(
+        "SELECT id,database_id,data,sort,created,mtime FROM db_row WHERE id=?1",
+        [id],
+        |r| row_to_row(r),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Merge patch into existing data (MCP update_task / partial cell edits).
+pub fn patch_row(db: &Connection, id: i64, patch: Value) -> Result<Row, String> {
+    let cur: String = db
+        .query_row("SELECT data FROM db_row WHERE id=?1", [id], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let mut base: Value = serde_json::from_str(&cur).unwrap_or(json!({}));
+    if let (Value::Object(b), Value::Object(p)) = (&mut base, &patch) {
+        for (k, v) in p {
+            b.insert(k.clone(), v.clone());
+        }
+    }
+    update_row(db, id, base)
+}
+
+pub fn move_row(db: &Connection, id: i64, sort: i64) -> Result<Row, String> {
+    db.execute("UPDATE db_row SET sort=?1, mtime=?2 WHERE id=?3", params![sort, now(), id])
+        .map_err(|e| e.to_string())?;
+    db.query_row(
+        "SELECT id,database_id,data,sort,created,mtime FROM db_row WHERE id=?1",
+        [id],
+        |r| row_to_row(r),
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub fn delete_row(db: &Connection, id: i64) -> Result<(), String> {
+    db.execute("DELETE FROM db_row WHERE id=?1", [id]).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Ensure a default "任务" database exists (called on workspace open).
+pub fn ensure_default_task_db(db: &Connection) -> Result<(), String> {
+    ensure_schema(db)?;
+    let n: i64 = db.query_row("SELECT COUNT(1) FROM db_meta", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    if n == 0 {
+        create_database(db, "任务", None)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mem() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        ensure_default_task_db(&c).unwrap();
+        c
+    }
+
+    #[test]
+    fn default_schema_and_fields() {
+        let c = mem();
+        let dbs = list_databases(&c).unwrap();
+        assert_eq!(dbs.len(), 1);
+        assert_eq!(dbs[0].name, "任务");
+        let names: Vec<_> = dbs[0].fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["名称", "状态", "负责人", "优先级", "截止日期", "已完成"]);
+        assert_eq!(dbs[0].views.len(), 2, "grid + board views");
+        let status = dbs[0].fields.iter().find(|f| f.name == "状态").unwrap();
+        let opts = status.config["options"].as_array().unwrap();
+        assert_eq!(opts.len(), 3);
+        let board = dbs[0].views.iter().find(|v| v.ty == "board").unwrap();
+        assert_eq!(board.config["groupBy"].as_i64().unwrap(), status.id, "board groups by 状态");
+    }
+
+    #[test]
+    fn row_crud_and_patch() {
+        let c = mem();
+        let db_id = list_databases(&c).unwrap()[0].id;
+        let fields = list_fields(&c, db_id).unwrap();
+        let name_f = &fields[0];
+        let status_f = fields.iter().find(|f| f.name == "状态").unwrap();
+
+        let r = create_row(&c, db_id, Some(json!({ name_f.id.to_string(): "写报告" }))).unwrap();
+        assert_eq!(r.data[&name_f.id.to_string()], "写报告");
+
+        // partial patch keeps other fields
+        let p = patch_row(&c, r.id, json!({ status_f.id.to_string(): "doing" })).unwrap();
+        assert_eq!(p.data[&status_f.id.to_string()], "doing");
+        assert_eq!(p.data[&name_f.id.to_string()], "写报告", "patch must not drop fields");
+
+        let full = update_row(&c, r.id, json!({ name_f.id.to_string(): "改名" })).unwrap();
+        assert_eq!(full.data.as_object().unwrap().len(), 1, "full replace drops status");
+
+        assert_eq!(list_rows(&c, db_id).unwrap().len(), 1);
+        delete_row(&c, r.id).unwrap();
+        assert_eq!(list_rows(&c, db_id).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn field_types_and_delete_cascade() {
+        let c = mem();
+        let db_id = list_databases(&c).unwrap()[0].id;
+        let f = create_field(&c, db_id, "标签", "multi_select", Some(json!({"options":[{"id":"a","name":"前端"}]}))).unwrap();
+        assert_eq!(f.ty, "multi_select");
+        assert!(create_field(&c, db_id, "坏字段", "unknown_type", None).is_err(), "invalid type rejected");
+        delete_field(&c, f.id).unwrap();
+        assert!(list_fields(&c, db_id).unwrap().iter().all(|x| x.id != f.id));
+
+        let extra = create_database(&c, "书籍", None).unwrap();
+        assert_eq!(list_databases(&c).unwrap().len(), 2);
+        delete_database(&c, extra.id).unwrap();
+        assert_eq!(list_databases(&c).unwrap().len(), 1);
+        assert_eq!(list_views(&c, extra.id).unwrap().len(), 0, "views cascade-deleted");
+        assert_eq!(list_fields(&c, extra.id).unwrap().len(), 0, "fields cascade-deleted");
+    }
+}

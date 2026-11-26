@@ -5,6 +5,7 @@ mod ai;
 mod bridge;
 mod commands;
 mod core;
+mod db;
 mod mcp;
 mod md;
 mod search;

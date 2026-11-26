@@ -19,6 +19,7 @@ pub fn workspace_get(ctx: Ctx) -> Result<Value, String> {
     Ok(json!({
         "path": c.cfg.workspace,
         "default": crate::core::default_workspace().to_string_lossy(),
+        "missing": c.missing_ws,
     }))
 }
 
@@ -113,6 +114,86 @@ pub fn search_reindex(ctx: Ctx) -> Result<(), String> {
     lock(&ctx)?.reindex()
 }
 
+// ---------- database domain (P2) ----------
+
+#[tauri::command]
+pub fn db_list(ctx: Ctx) -> Result<Vec<crate::db::Database>, String> {
+    lock(&ctx)?.db_list()
+}
+
+#[tauri::command]
+pub fn db_create(ctx: Ctx, name: String) -> Result<crate::db::Database, String> {
+    lock(&ctx)?.db_create(&name)
+}
+
+#[tauri::command]
+pub fn db_rename(ctx: Ctx, id: i64, name: String) -> Result<crate::db::Database, String> {
+    lock(&ctx)?.db_rename(id, &name)
+}
+
+#[tauri::command]
+pub fn db_delete(ctx: Ctx, id: i64) -> Result<(), String> {
+    lock(&ctx)?.db_delete(id)
+}
+
+#[tauri::command]
+pub fn db_load(ctx: Ctx, id: i64) -> Result<Value, String> {
+    let c = lock(&ctx)?;
+    let meta = c.db_get(id)?;
+    let rows = c.row_list(id)?;
+    Ok(json!({ "database": meta, "rows": rows }))
+}
+
+#[tauri::command]
+pub fn field_create(ctx: Ctx, db_id: i64, name: String, ty: String, config: Option<Value>) -> Result<crate::db::Field, String> {
+    lock(&ctx)?.field_create(db_id, &name, &ty, config)
+}
+
+#[tauri::command]
+pub fn field_update(ctx: Ctx, id: i64, name: Option<String>, config: Option<Value>) -> Result<crate::db::Field, String> {
+    lock(&ctx)?.field_update(id, name.as_deref(), config)
+}
+
+#[tauri::command]
+pub fn field_delete(ctx: Ctx, id: i64) -> Result<(), String> {
+    lock(&ctx)?.field_delete(id)
+}
+
+#[tauri::command]
+pub fn view_update(ctx: Ctx, id: i64, name: Option<String>, config: Option<Value>) -> Result<crate::db::View, String> {
+    lock(&ctx)?.view_update(id, name.as_deref(), config)
+}
+
+#[tauri::command]
+pub fn row_list(ctx: Ctx, db_id: i64) -> Result<Vec<crate::db::Row>, String> {
+    lock(&ctx)?.row_list(db_id)
+}
+
+#[tauri::command]
+pub fn row_create(ctx: Ctx, db_id: i64, data: Option<Value>) -> Result<crate::db::Row, String> {
+    lock(&ctx)?.row_create(db_id, data)
+}
+
+#[tauri::command]
+pub fn row_update(ctx: Ctx, id: i64, data: Value) -> Result<crate::db::Row, String> {
+    lock(&ctx)?.row_update(id, data)
+}
+
+#[tauri::command]
+pub fn row_patch(ctx: Ctx, id: i64, patch: Value) -> Result<crate::db::Row, String> {
+    lock(&ctx)?.row_patch(id, patch)
+}
+
+#[tauri::command]
+pub fn row_move(ctx: Ctx, id: i64, sort: i64) -> Result<crate::db::Row, String> {
+    lock(&ctx)?.row_move(id, sort)
+}
+
+#[tauri::command]
+pub fn row_delete(ctx: Ctx, id: i64) -> Result<(), String> {
+    lock(&ctx)?.row_delete(id)
+}
+
 #[tauri::command]
 pub fn settings_get(ctx: Ctx) -> Result<Config, String> {
     Ok(lock(&ctx)?.cfg.clone())
@@ -174,6 +255,9 @@ pub fn all() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         page_list, page_create, page_rename, page_move, page_delete,
         page_load, page_save, page_export_md,
         search_query, search_reindex,
+        db_list, db_create, db_rename, db_delete, db_load,
+        field_create, field_update, field_delete, view_update,
+        row_list, row_create, row_update, row_patch, row_move, row_delete,
         settings_get, settings_set, ai_settings_get, ai_settings_set,
         ai_chat, ai_task
     ]
