@@ -1,0 +1,551 @@
+//! Workspace core: config + SQLite metadata + on-disk pages (.md mirror + .json sidecar).
+//! Layout (spec §5): <workspace>/pages/<folder-path>/<slug>.md (+ .json), <workspace>/.app/index.sqlite.
+use crate::md;
+use crate::search::SearchIndex;
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct AiSettings {
+    pub provider: String, // "openai" (OpenAI-compatible / DeepSeek) | "ollama"
+    pub model: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub ollama_url: String,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            provider: "openai".into(),
+            model: "deepseek-chat".into(),
+            base_url: "https://api.deepseek.com/v1".into(),
+            api_key: String::new(),
+            ollama_url: "http://localhost:11434".into(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Config {
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub ai: AiSettings,
+}
+
+#[derive(Serialize, Clone)]
+pub struct FolderRow {
+    pub id: i64,
+    pub parent_id: Option<i64>,
+    pub name: String,
+    pub sort: i64,
+}
+
+#[derive(Serialize, Clone)]
+pub struct PageRow {
+    pub id: i64,
+    pub folder_id: Option<i64>,
+    pub title: String,
+    pub slug: String,
+    pub rel_path: String,
+    pub mtime: i64,
+    pub created: i64,
+}
+
+pub struct Core {
+    pub cfg: Config,
+    pub cfg_path: PathBuf,
+    pub db: Option<Connection>,
+    pub ws: Option<PathBuf>,
+    pub search: Option<SearchIndex>,
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+pub fn config_path() -> PathBuf {
+    let appdata = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
+    PathBuf::from(appdata).join("xin").join("config.json")
+}
+
+pub fn default_workspace() -> PathBuf {
+    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join("Documents").join("XinWorkspace")
+}
+
+impl Core {
+    pub fn load() -> Self {
+        let cfg_path = config_path();
+        let cfg: Config = std::fs::read_to_string(&cfg_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let mut core = Self { cfg, cfg_path, db: None, ws: None, search: None };
+        if let Some(ws) = core.cfg.workspace.clone() {
+            let _ = core.open_workspace(PathBuf::from(ws));
+        }
+        core
+    }
+
+    pub fn save_config(&self) -> Result<(), String> {
+        if let Some(p) = self.cfg_path.parent() {
+            std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&self.cfg_path, serde_json::to_string_pretty(&self.cfg).unwrap())
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn open_workspace(&mut self, path: PathBuf) -> Result<(), String> {
+        std::fs::create_dir_all(path.join("pages")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(path.join(".app")).map_err(|e| e.to_string())?;
+        let db = Connection::open(path.join(".app").join("index.sqlite")).map_err(|e| e.to_string())?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS folder(
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               parent_id INTEGER,
+               name TEXT NOT NULL,
+               sort INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE IF NOT EXISTS page(
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               folder_id INTEGER,
+               title TEXT NOT NULL,
+               slug TEXT NOT NULL,
+               rel_path TEXT NOT NULL UNIQUE,
+               mtime INTEGER NOT NULL,
+               created INTEGER NOT NULL);",
+        )
+        .map_err(|e| e.to_string())?;
+        let search = SearchIndex::open(&path.join(".app").join("search-index"))?;
+        self.db = Some(db);
+        self.ws = Some(path.clone());
+        self.search = Some(search);
+        self.cfg.workspace = Some(path.to_string_lossy().to_string());
+        self.save_config()?;
+        self.reindex()?;
+        Ok(())
+    }
+
+    fn db(&self) -> Result<&Connection, String> {
+        self.db.as_ref().ok_or_else(|| "no workspace open".into())
+    }
+
+    pub fn ws(&self) -> Result<&Path, String> {
+        self.ws.as_deref().ok_or_else(|| "no workspace open".into())
+    }
+
+    pub fn reindex(&self) -> Result<(), String> {
+        let s = self.search.as_ref().ok_or("no workspace open")?;
+        s.clear()?;
+        for p in self.page_list()? {
+            let blocks = self.read_sidecar(&p.rel_path).unwrap_or(Value::Array(vec![]));
+            let _ = s.upsert(p.id, &p.title, &md::blocks_to_text(&blocks));
+        }
+        Ok(())
+    }
+
+    // ---------- folders ----------
+
+    pub fn folder_list(&self) -> Result<Vec<FolderRow>, String> {
+        let db = self.db()?;
+        let mut st = db
+            .prepare("SELECT id,parent_id,name,sort FROM folder ORDER BY sort,id")
+            .map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(FolderRow {
+                    id: r.get(0)?,
+                    parent_id: r.get(1)?,
+                    name: r.get(2)?,
+                    sort: r.get(3)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    fn folder_rel(&self, id: i64) -> Result<String, String> {
+        let db = self.db()?;
+        let mut parts: Vec<String> = Vec::new();
+        let mut cur = Some(id);
+        while let Some(cid) = cur {
+            let (name, parent): (String, Option<i64>) = db
+                .query_row("SELECT name,parent_id FROM folder WHERE id=?1", [cid], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .map_err(|e| e.to_string())?;
+            parts.push(name);
+            cur = parent;
+        }
+        parts.reverse();
+        Ok(parts.join("/"))
+    }
+
+    pub fn folder_create(&self, parent_id: Option<i64>, name: &str) -> Result<FolderRow, String> {
+        let db = self.db()?;
+        db.execute(
+            "INSERT INTO folder(parent_id,name,sort) VALUES(?1,?2,COALESCE((SELECT MAX(sort)+1 FROM folder),0))",
+            rusqlite::params![parent_id, name],
+        )
+        .map_err(|e| e.to_string())?;
+        let id = db.last_insert_rowid();
+        let rel = self.folder_rel(id)?;
+        std::fs::create_dir_all(self.ws()?.join("pages").join(&rel)).map_err(|e| e.to_string())?;
+        Ok(FolderRow { id, parent_id, name: name.into(), sort: 0 })
+    }
+
+    fn descendant_folders(&self, id: i64) -> Result<Vec<i64>, String> {
+        let all = self.folder_list()?;
+        let mut out = vec![id];
+        loop {
+            let before = out.len();
+            for f in &all {
+                if let Some(p) = f.parent_id {
+                    if out.contains(&p) && !out.contains(&f.id) {
+                        out.push(f.id);
+                    }
+                }
+            }
+            if out.len() == before {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Recompute rel_path of every page under the given folders and move files on disk.
+    fn refresh_paths(&self, folder_ids: &[i64]) -> Result<(), String> {
+        let db = self.db()?;
+        let ws = self.ws()?;
+        for fid in folder_ids {
+            let rel = self.folder_rel(*fid)?;
+            let mut st = db
+                .prepare("SELECT id,slug,rel_path FROM page WHERE folder_id=?1")
+                .map_err(|e| e.to_string())?;
+            let pages: Vec<(i64, String, String)> = st
+                .query_map([fid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            for (pid, slug, old) in pages {
+                let new = format!("pages/{}/{}.md", rel, slug);
+                if new == old {
+                    continue;
+                }
+                let op = ws.join(&old);
+                let np = ws.join(&new);
+                if let Some(parent) = np.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                for ext in ["md", "json"] {
+                    let o = op.with_extension(ext);
+                    let n = np.with_extension(ext);
+                    if o.exists() {
+                        std::fs::rename(&o, &n).map_err(|e| e.to_string())?;
+                    }
+                }
+                db.execute("UPDATE page SET rel_path=?1 WHERE id=?2", rusqlite::params![new, pid])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn folder_rename(&self, id: i64, name: &str) -> Result<(), String> {
+        let db = self.db()?;
+        let old_rel = self.folder_rel(id)?;
+        db.execute("UPDATE folder SET name=?1 WHERE id=?2", rusqlite::params![name, id])
+            .map_err(|e| e.to_string())?;
+        let new_rel = self.folder_rel(id)?;
+        let ws = self.ws()?;
+        let o = ws.join("pages").join(&old_rel);
+        let n = ws.join("pages").join(&new_rel);
+        if o.exists() {
+            if let Some(p) = n.parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            std::fs::rename(&o, &n).map_err(|e| e.to_string())?;
+        }
+        self.refresh_paths(&self.descendant_folders(id)?)
+    }
+
+    pub fn folder_move(&self, id: i64, new_parent: Option<i64>) -> Result<(), String> {
+        if let Some(p) = new_parent {
+            if self.descendant_folders(id)?.contains(&p) {
+                return Err("cannot move a folder into itself".into());
+            }
+        }
+        let db = self.db()?;
+        let old_rel = self.folder_rel(id)?;
+        db.execute("UPDATE folder SET parent_id=?1 WHERE id=?2", rusqlite::params![new_parent, id])
+            .map_err(|e| e.to_string())?;
+        let new_rel = self.folder_rel(id)?;
+        let ws = self.ws()?;
+        let o = ws.join("pages").join(&old_rel);
+        let n = ws.join("pages").join(&new_rel);
+        if o.exists() {
+            if let Some(p) = n.parent() {
+                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            std::fs::rename(&o, &n).map_err(|e| e.to_string())?;
+        }
+        self.refresh_paths(&self.descendant_folders(id)?)
+    }
+
+    pub fn folder_delete(&self, id: i64) -> Result<(), String> {
+        let ids = self.descendant_folders(id)?;
+        let db = self.db()?;
+        let ws = self.ws()?;
+        for fid in &ids {
+            let mut st = db
+                .prepare("SELECT id,rel_path FROM page WHERE folder_id=?1")
+                .map_err(|e| e.to_string())?;
+            let pages: Vec<(i64, String)> = st
+                .query_map([fid], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            for (pid, rel) in pages {
+                self.remove_page_files(ws, &rel);
+                if let Some(s) = &self.search {
+                    let _ = s.delete(pid);
+                }
+                db.execute("DELETE FROM page WHERE id=?1", [pid]).map_err(|e| e.to_string())?;
+            }
+            let rel = self.folder_rel(*fid)?;
+            let dir = ws.join("pages").join(&rel);
+            let _ = std::fs::remove_dir_all(&dir);
+            db.execute("DELETE FROM folder WHERE id=?1", [fid]).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    // ---------- pages ----------
+
+    pub fn page_list(&self) -> Result<Vec<PageRow>, String> {
+        let db = self.db()?;
+        let mut st = db
+            .prepare("SELECT id,folder_id,title,slug,rel_path,mtime,created FROM page ORDER BY mtime DESC,id DESC")
+            .map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(PageRow {
+                    id: r.get(0)?,
+                    folder_id: r.get(1)?,
+                    title: r.get(2)?,
+                    slug: r.get(3)?,
+                    rel_path: r.get(4)?,
+                    mtime: r.get(5)?,
+                    created: r.get(6)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn page_get(&self, id: i64) -> Result<PageRow, String> {
+        let db = self.db()?;
+        db.query_row(
+            "SELECT id,folder_id,title,slug,rel_path,mtime,created FROM page WHERE id=?1",
+            [id],
+            |r| {
+                Ok(PageRow {
+                    id: r.get(0)?,
+                    folder_id: r.get(1)?,
+                    title: r.get(2)?,
+                    slug: r.get(3)?,
+                    rel_path: r.get(4)?,
+                    mtime: r.get(5)?,
+                    created: r.get(6)?,
+                })
+            },
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    fn slugify(title: &str) -> String {
+        let mut s: String = title
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(&c) {
+                    c
+                } else if c.is_whitespace() || c == '-' || c == '_' {
+                    '-'
+                } else {
+                    '\0'
+                }
+            })
+            .filter(|c| *c != '\0')
+            .collect();
+        while s.contains("--") {
+            s = s.replace("--", "-");
+        }
+        let s = s.trim_matches('-').chars().take(40).collect::<String>();
+        if s.is_empty() {
+            "page".into()
+        } else {
+            s
+        }
+    }
+
+    fn unique_rel(&self, folder_id: Option<i64>, slug: &str) -> Result<(String, String), String> {
+        let db = self.db()?;
+        let folder_rel = match folder_id {
+            Some(f) => self.folder_rel(f)?,
+            None => String::new(),
+        };
+        let mut candidate = slug.to_string();
+        let mut n = 1;
+        loop {
+            let rel = if folder_rel.is_empty() {
+                format!("pages/{}.md", candidate)
+            } else {
+                format!("pages/{}/{}.md", folder_rel, candidate)
+            };
+            let exists: bool = db
+                .query_row("SELECT COUNT(1) FROM page WHERE rel_path=?1", [&rel], |r| r.get::<_, i64>(0))
+                .map_err(|e| e.to_string())?
+                > 0;
+            if !exists {
+                return Ok((candidate, rel));
+            }
+            n += 1;
+            candidate = format!("{}-{}", slug, n);
+        }
+    }
+
+    fn write_page_files(&self, rel: &str, blocks: &Value) -> Result<String, String> {
+        let ws = self.ws()?;
+        let md_path = ws.join(rel);
+        if let Some(p) = md_path.parent() {
+            std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        let md_text = md::blocks_to_md(blocks);
+        std::fs::write(&md_path, &md_text).map_err(|e| e.to_string())?;
+        std::fs::write(md_path.with_extension("json"), serde_json::to_string_pretty(blocks).unwrap())
+            .map_err(|e| e.to_string())?;
+        Ok(md_text)
+    }
+
+    fn read_sidecar(&self, rel: &str) -> Result<Value, String> {
+        let p = self.ws()?.join(rel).with_extension("json");
+        let s = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+        serde_json::from_str(&s).map_err(|e| e.to_string())
+    }
+
+    fn remove_page_files(&self, ws: &Path, rel: &str) {
+        let p = ws.join(rel);
+        let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_file(p.with_extension("json"));
+    }
+
+    pub fn page_create(
+        &self,
+        folder_id: Option<i64>,
+        title: &str,
+        blocks: Option<Value>,
+    ) -> Result<PageRow, String> {
+        let blocks = blocks.unwrap_or_else(|| {
+            serde_json::json!([
+                { "id": "init-h", "type": "heading", "props": { "level": 1 }, "content": title, "children": [] },
+                { "id": "init-p", "type": "paragraph", "props": {}, "content": "", "children": [] }
+            ])
+        });
+        let (slug, rel) = self.unique_rel(folder_id, &Self::slugify(title))?;
+        self.write_page_files(&rel, &blocks)?;
+        let db = self.db()?;
+        let t = now();
+        db.execute(
+            "INSERT INTO page(folder_id,title,slug,rel_path,mtime,created) VALUES(?1,?2,?3,?4,?5,?5)",
+            rusqlite::params![folder_id, title, slug, rel, t],
+        )
+        .map_err(|e| e.to_string())?;
+        let id = db.last_insert_rowid();
+        if let Some(s) = &self.search {
+            let _ = s.upsert(id, title, &md::blocks_to_text(&blocks));
+        }
+        self.page_get(id)
+    }
+
+    pub fn page_save(&self, id: i64, blocks: &Value) -> Result<PageRow, String> {
+        let row = self.page_get(id)?;
+        self.write_page_files(&row.rel_path, blocks)?;
+        let db = self.db()?;
+        let t = now();
+        db.execute("UPDATE page SET mtime=?1 WHERE id=?2", rusqlite::params![t, id])
+            .map_err(|e| e.to_string())?;
+        if let Some(s) = &self.search {
+            let _ = s.upsert(id, &row.title, &md::blocks_to_text(blocks));
+        }
+        self.page_get(id)
+    }
+
+    pub fn page_load(&self, id: i64) -> Result<(PageRow, Value, String), String> {
+        let row = self.page_get(id)?;
+        let blocks = self.read_sidecar(&row.rel_path)?;
+        let md_text = std::fs::read_to_string(self.ws()?.join(&row.rel_path)).map_err(|e| e.to_string())?;
+        Ok((row, blocks, md_text))
+    }
+
+    pub fn page_rename(&self, id: i64, title: &str) -> Result<PageRow, String> {
+        let db = self.db()?;
+        db.execute("UPDATE page SET title=?1, mtime=?2 WHERE id=?3", rusqlite::params![title, now(), id])
+            .map_err(|e| e.to_string())?;
+        let row = self.page_get(id)?;
+        if let Some(s) = &self.search {
+            let blocks = self.read_sidecar(&row.rel_path).unwrap_or(Value::Array(vec![]));
+            let _ = s.upsert(id, title, &md::blocks_to_text(&blocks));
+        }
+        Ok(row)
+    }
+
+    pub fn page_move(&self, id: i64, folder_id: Option<i64>) -> Result<PageRow, String> {
+        let row = self.page_get(id)?;
+        let folder_rel = match folder_id {
+            Some(f) => self.folder_rel(f)?,
+            None => String::new(),
+        };
+        let new = if folder_rel.is_empty() {
+            format!("pages/{}.md", row.slug)
+        } else {
+            format!("pages/{}/{}.md", folder_rel, row.slug)
+        };
+        let ws = self.ws()?;
+        let o = ws.join(&row.rel_path);
+        let n = ws.join(&new);
+        if let Some(p) = n.parent() {
+            std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        for ext in ["md", "json"] {
+            let oo = o.with_extension(ext);
+            let nn = n.with_extension(ext);
+            if oo.exists() {
+                std::fs::rename(&oo, &nn).map_err(|e| e.to_string())?;
+            }
+        }
+        let db = self.db()?;
+        db.execute(
+            "UPDATE page SET folder_id=?1, rel_path=?2, mtime=?3 WHERE id=?4",
+            rusqlite::params![folder_id, new, now(), id],
+        )
+        .map_err(|e| e.to_string())?;
+        self.page_get(id)
+    }
+
+    pub fn page_delete(&self, id: i64) -> Result<(), String> {
+        let row = self.page_get(id)?;
+        self.remove_page_files(self.ws()?, &row.rel_path);
+        let db = self.db()?;
+        db.execute("DELETE FROM page WHERE id=?1", [id]).map_err(|e| e.to_string())?;
+        if let Some(s) = &self.search {
+            let _ = s.delete(id);
+        }
+        Ok(())
+    }
+}
