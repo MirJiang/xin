@@ -86,6 +86,46 @@ pub fn page_delete(ctx: Ctx, id: i64) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn page_purge(ctx: Ctx, id: i64) -> Result<(), String> {
+    lock(&ctx)?.page_purge(id)
+}
+
+#[tauri::command]
+pub fn page_set_icon(ctx: Ctx, id: i64, icon: Option<String>) -> Result<crate::core::PageRow, String> {
+    lock(&ctx)?.page_set_icon(id, icon.as_deref())
+}
+
+#[tauri::command]
+pub fn page_set_favorite(ctx: Ctx, id: i64, favorite: bool) -> Result<crate::core::PageRow, String> {
+    lock(&ctx)?.page_set_favorite(id, favorite)
+}
+
+#[tauri::command]
+pub fn db_set_favorite(ctx: Ctx, id: i64, favorite: bool) -> Result<(), String> {
+    lock(&ctx)?.db_set_favorite(id, favorite)
+}
+
+#[tauri::command]
+pub fn trash_list(ctx: Ctx) -> Result<Vec<crate::core::TrashItem>, String> {
+    lock(&ctx)?.trash_list()
+}
+
+#[tauri::command]
+pub fn trash_restore(ctx: Ctx, kind: String, id: i64) -> Result<(), String> {
+    lock(&ctx)?.trash_restore(&kind, id)
+}
+
+#[tauri::command]
+pub fn trash_purge(ctx: Ctx, kind: String, id: i64) -> Result<(), String> {
+    lock(&ctx)?.trash_purge(&kind, id)
+}
+
+#[tauri::command]
+pub fn favorites_list(ctx: Ctx) -> Result<Vec<crate::core::TrashItem>, String> {
+    lock(&ctx)?.favorites()
+}
+
+#[tauri::command]
 pub fn page_load(ctx: Ctx, id: i64) -> Result<Value, String> {
     let (row, blocks, md_text) = lock(&ctx)?.page_load(id)?;
     Ok(json!({ "page": row, "blocks": blocks, "markdown": md_text }))
@@ -254,6 +294,8 @@ pub fn all() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         folder_list, folder_create, folder_rename, folder_move, folder_delete,
         page_list, page_create, page_rename, page_move, page_delete,
         page_load, page_save, page_export_md,
+        page_purge, page_set_icon, page_set_favorite, db_set_favorite,
+        trash_list, trash_restore, trash_purge, favorites_list,
         search_query, search_reindex,
         db_list, db_create, db_rename, db_delete, db_load,
         field_create, field_update, field_delete, view_update,

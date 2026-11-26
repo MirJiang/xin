@@ -55,6 +55,32 @@ fn dispatch(
         "page_rename" => Ok(json!(c.page_rename(gi(args, "id").ok_or("id required")?, gs(args, "title").ok_or("title required")?)?)),
         "page_move" => Ok(json!(c.page_move(gi(args, "id").ok_or("id required")?, gi(args, "folderId"))?)),
         "page_delete" => { c.page_delete(gi(args, "id").ok_or("id required")?)?; Ok(Value::Null) }
+        "page_purge" => { c.page_purge(gi(args, "id").ok_or("id required")?)?; Ok(Value::Null) }
+        "page_set_icon" => Ok(json!(c.page_set_icon(
+            gi(args, "id").ok_or("id required")?,
+            gs(args, "icon")
+        )?)),
+        "page_set_favorite" => Ok(json!(c.page_set_favorite(
+            gi(args, "id").ok_or("id required")?,
+            g(args, "favorite").and_then(|v| v.as_bool()).unwrap_or(false)
+        )?)),
+        "db_set_favorite" => {
+            c.db_set_favorite(
+                gi(args, "id").ok_or("id required")?,
+                g(args, "favorite").and_then(|v| v.as_bool()).unwrap_or(false),
+            )?;
+            Ok(Value::Null)
+        }
+        "trash_list" => Ok(json!(c.trash_list()?)),
+        "trash_restore" => {
+            c.trash_restore(gs(args, "kind").ok_or("kind required")?, gi(args, "id").ok_or("id required")?)?;
+            Ok(Value::Null)
+        }
+        "trash_purge" => {
+            c.trash_purge(gs(args, "kind").ok_or("kind required")?, gi(args, "id").ok_or("id required")?)?;
+            Ok(Value::Null)
+        }
+        "favorites_list" => Ok(json!(c.favorites()?)),
         "page_load" => {
             let (row, blocks, md) = c.page_load(gi(args, "id").ok_or("id required")?)?;
             Ok(json!({ "page": row, "blocks": blocks, "markdown": md }))

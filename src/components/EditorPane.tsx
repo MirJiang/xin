@@ -62,16 +62,13 @@ export default function EditorPane({ id }: { id: number }) {
 
   return (
     <div className="editor-wrap">
-      <div className="editor-head">
-        <span className="editor-title">{data.page.title}</span>
-        <span className="editor-meta">
-          <span className={"pill " + (saveState === "saving" ? "pill-warn" : "")}>
-            {saveState === "saving" ? "保存中…" : saveState === "saved" ? "已保存" : "自动保存"}
-          </span>
-          <button className="icon-btn" title="复制 Markdown 导出" onClick={exportMd}>
-            {copied ? <Check size={15} /> : <Copy size={15} />}
-          </button>
+      <div className="editor-statusbar">
+        <span className={"pill " + (saveState === "saving" ? "pill-warn" : "")}>
+          {saveState === "saving" ? "保存中…" : saveState === "saved" ? "已保存" : "自动保存"}
         </span>
+        <button className="icon-btn" title="复制 Markdown 导出" onClick={exportMd}>
+          {copied ? <Check size={15} /> : <Copy size={15} />}
+        </button>
       </div>
       <div className="editor-scroll">
         <BlockNoteView

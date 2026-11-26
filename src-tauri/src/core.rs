@@ -53,6 +53,50 @@ pub struct PageRow {
     pub rel_path: String,
     pub mtime: i64,
     pub created: i64,
+    pub icon: Option<String>,
+    pub favorite: bool,
+}
+
+/// One entry of the trash (page or database), AppFlowy-style.
+#[derive(Serialize, Clone)]
+pub struct TrashItem {
+    pub kind: String, // "page" | "database"
+    pub id: i64,
+    pub title: String,
+    pub deleted_at: i64,
+    pub subtitle: Option<String>,
+}
+
+const PAGE_COLS: &str = "id,folder_id,title,slug,rel_path,mtime,created,icon,favorite";
+
+fn page_row(r: &rusqlite::Row) -> rusqlite::Result<PageRow> {
+    Ok(PageRow {
+        id: r.get(0)?,
+        folder_id: r.get(1)?,
+        title: r.get(2)?,
+        slug: r.get(3)?,
+        rel_path: r.get(4)?,
+        mtime: r.get(5)?,
+        created: r.get(6)?,
+        icon: r.get(7)?,
+        favorite: r.get::<_, i64>(8)? != 0,
+    })
+}
+
+/// Add a column to an existing table when missing (workspaces created by older builds).
+fn add_column_if_missing(db: &Connection, table: &str, col: &str, ty: &str) -> Result<(), String> {
+    let exists: i64 = db
+        .query_row(
+            &format!("SELECT COUNT(1) FROM pragma_table_info('{table}') WHERE name='{col}'"),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if exists == 0 {
+        db.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {ty}"), [])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 pub struct Core {
@@ -63,6 +107,8 @@ pub struct Core {
     pub search: Option<SearchIndex>,
     /// Configured workspace path that no longer exists on disk (never silently recreated).
     pub missing_ws: Option<String>,
+    /// Why the configured workspace failed to open (surfaced to UI/MCP instead of swallowing).
+    pub load_error: Option<String>,
 }
 
 fn now() -> i64 {
@@ -89,10 +135,12 @@ impl Core {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
-        let mut core = Self { cfg, cfg_path, db: None, ws: None, search: None, missing_ws: None };
+        let mut core = Self { cfg, cfg_path, db: None, ws: None, search: None, missing_ws: None, load_error: None };
         if let Some(ws) = core.cfg.workspace.clone() {
             if Path::new(&ws).exists() {
-                let _ = core.open_workspace(PathBuf::from(ws));
+                if let Err(e) = core.open_workspace(PathBuf::from(&ws)) {
+                    core.load_error = Some(format!("failed to open workspace {ws}: {e}"));
+                }
             } else {
                 // Do NOT create an empty workspace at a vanished path: the user would silently
                 // lose sight of their real data. Surface it and let them re-pick.
@@ -129,9 +177,18 @@ impl Core {
                slug TEXT NOT NULL,
                rel_path TEXT NOT NULL UNIQUE,
                mtime INTEGER NOT NULL,
-               created INTEGER NOT NULL);",
+               created INTEGER NOT NULL,
+               icon TEXT,
+               favorite INTEGER NOT NULL DEFAULT 0,
+               deleted_at INTEGER);",
         )
         .map_err(|e| e.to_string())?;
+        // migrations for workspaces created by earlier builds
+        add_column_if_missing(&db, "page", "icon", "TEXT")?;
+        add_column_if_missing(&db, "page", "favorite", "INTEGER NOT NULL DEFAULT 0")?;
+        add_column_if_missing(&db, "page", "deleted_at", "INTEGER")?;
+        // database-domain tables (and their own migrations) must exist before we touch db_meta
+        crate::db::ensure_schema(&db)?;
         let search = SearchIndex::open(&path.join(".app").join("search-index"))?;
         crate::db::ensure_default_task_db(&db)?;
         self.db = Some(db);
@@ -177,6 +234,9 @@ impl Core {
         crate::db::rename_database(self.db()?, id, name)
     }
     pub fn db_delete(&self, id: i64) -> Result<(), String> {
+        crate::db::trash_database(self.db()?, id)
+    }
+    pub fn db_purge(&self, id: i64) -> Result<(), String> {
         crate::db::delete_database(self.db()?, id)
     }
     pub fn field_create(&self, db_id: i64, name: &str, ty: &str, config: Option<Value>) -> Result<crate::db::Field, String> {
@@ -429,42 +489,162 @@ impl Core {
     pub fn page_list(&self) -> Result<Vec<PageRow>, String> {
         let db = self.db()?;
         let mut st = db
-            .prepare("SELECT id,folder_id,title,slug,rel_path,mtime,created FROM page ORDER BY mtime DESC,id DESC")
+            .prepare(&format!(
+                "SELECT {PAGE_COLS} FROM page WHERE deleted_at IS NULL ORDER BY mtime DESC,id DESC"
+            ))
             .map_err(|e| e.to_string())?;
-        let rows = st
-            .query_map([], |r| {
-                Ok(PageRow {
-                    id: r.get(0)?,
-                    folder_id: r.get(1)?,
-                    title: r.get(2)?,
-                    slug: r.get(3)?,
-                    rel_path: r.get(4)?,
-                    mtime: r.get(5)?,
-                    created: r.get(6)?,
-                })
-            })
-            .map_err(|e| e.to_string())?;
+        let rows = st.query_map([], |r| page_row(r)).map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 
     pub fn page_get(&self, id: i64) -> Result<PageRow, String> {
         let db = self.db()?;
         db.query_row(
-            "SELECT id,folder_id,title,slug,rel_path,mtime,created FROM page WHERE id=?1",
+            &format!("SELECT {PAGE_COLS} FROM page WHERE id=?1"),
             [id],
-            |r| {
-                Ok(PageRow {
-                    id: r.get(0)?,
-                    folder_id: r.get(1)?,
-                    title: r.get(2)?,
-                    slug: r.get(3)?,
-                    rel_path: r.get(4)?,
-                    mtime: r.get(5)?,
-                    created: r.get(6)?,
-                })
-            },
+            |r| page_row(r),
         )
         .map_err(|e| e.to_string())
+    }
+
+    pub fn page_set_icon(&self, id: i64, icon: Option<&str>) -> Result<PageRow, String> {
+        let db = self.db()?;
+        db.execute(
+            "UPDATE page SET icon=?1, mtime=?2 WHERE id=?3",
+            rusqlite::params![icon, now(), id],
+        )
+        .map_err(|e| e.to_string())?;
+        self.page_get(id)
+    }
+
+    pub fn page_set_favorite(&self, id: i64, favorite: bool) -> Result<PageRow, String> {
+        let db = self.db()?;
+        db.execute(
+            "UPDATE page SET favorite=?1 WHERE id=?2",
+            rusqlite::params![if favorite { 1 } else { 0 }, id],
+        )
+        .map_err(|e| e.to_string())?;
+        self.page_get(id)
+    }
+
+    // ---------- trash (soft delete) ----------
+
+    pub fn trash_list(&self) -> Result<Vec<TrashItem>, String> {
+        let db = self.db()?;
+        let mut out = Vec::new();
+        let mut st = db
+            .prepare(
+                "SELECT p.id,p.title,p.rel_path,p.deleted_at FROM page p
+                 WHERE p.deleted_at IS NOT NULL ORDER BY p.deleted_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let pages = st
+            .query_map([], |r| {
+                Ok(TrashItem {
+                    kind: "page".into(),
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    subtitle: Some(r.get::<_, String>(2)?),
+                    deleted_at: r.get(3)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        out.extend(pages);
+        let mut st2 = db
+            .prepare("SELECT id,name,deleted_at FROM db_meta WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC")
+            .map_err(|e| e.to_string())?;
+        let dbs = st2
+            .query_map([], |r| {
+                Ok(TrashItem {
+                    kind: "database".into(),
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    subtitle: Some("数据库".into()),
+                    deleted_at: r.get(2)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        out.extend(dbs);
+        out.sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at));
+        Ok(out)
+    }
+
+    pub fn trash_restore(&self, kind: &str, id: i64) -> Result<(), String> {
+        let db = self.db()?;
+        let table = match kind {
+            "page" => "page",
+            "database" => "db_meta",
+            _ => return Err(format!("unknown trash kind: {kind}")),
+        };
+        db.execute(&format!("UPDATE {table} SET deleted_at=NULL WHERE id=?1"), [id])
+            .map_err(|e| e.to_string())?;
+        if kind == "page" {
+            if let Ok(row) = self.page_get(id) {
+                if let Some(s) = &self.search {
+                    let blocks = self.read_sidecar(&row.rel_path).unwrap_or(Value::Array(vec![]));
+                    let _ = s.upsert(row.id, &row.title, &md::blocks_to_text(&blocks));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn trash_purge(&self, kind: &str, id: i64) -> Result<(), String> {
+        if kind == "page" {
+            return self.page_purge(id);
+        }
+        if kind == "database" {
+            return crate::db::delete_database(self.db()?, id);
+        }
+        Err(format!("unknown trash kind: {kind}"))
+    }
+
+    pub fn favorites(&self) -> Result<Vec<TrashItem>, String> {
+        let db = self.db()?;
+        let mut out = Vec::new();
+        let mut st = db
+            .prepare("SELECT id,title,rel_path FROM page WHERE favorite=1 AND deleted_at IS NULL ORDER BY mtime DESC")
+            .map_err(|e| e.to_string())?;
+        out.extend(
+            st.query_map([], |r| {
+                Ok(TrashItem {
+                    kind: "page".into(),
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    subtitle: Some(r.get::<_, String>(2)?),
+                    deleted_at: 0,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?,
+        );
+        let mut st2 = db
+            .prepare("SELECT id,name FROM db_meta WHERE favorite=1 AND deleted_at IS NULL ORDER BY id")
+            .map_err(|e| e.to_string())?;
+        out.extend(
+            st2.query_map([], |r| {
+                Ok(TrashItem {
+                    kind: "database".into(),
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    subtitle: Some("数据库".into()),
+                    deleted_at: 0,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?,
+        );
+        Ok(out)
+    }
+
+    pub fn db_set_favorite(&self, id: i64, favorite: bool) -> Result<(), String> {
+        crate::db::set_favorite(self.db()?, id, favorite)
     }
 
     fn slugify(title: &str) -> String {
@@ -636,7 +816,23 @@ impl Core {
         self.page_get(id)
     }
 
+    /// Soft delete: moves the page to trash (files stay on disk so it can be restored).
     pub fn page_delete(&self, id: i64) -> Result<(), String> {
+        let _row = self.page_get(id)?;
+        let db = self.db()?;
+        db.execute(
+            "UPDATE page SET deleted_at=?1 WHERE id=?2",
+            rusqlite::params![now(), id],
+        )
+        .map_err(|e| e.to_string())?;
+        if let Some(s) = &self.search {
+            let _ = s.delete(id);
+        }
+        Ok(())
+    }
+
+    /// Permanent delete: removes the row, both files and the search entry.
+    pub fn page_purge(&self, id: i64) -> Result<(), String> {
         let row = self.page_get(id)?;
         self.remove_page_files(self.ws()?, &row.rel_path);
         let db = self.db()?;
@@ -645,5 +841,66 @@ impl Core {
             let _ = s.delete(id);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A workspace created by an earlier build (no icon/favorite/deleted_at, no db_* tables)
+    /// must upgrade in place: pages stay readable and the database domain is created.
+    #[test]
+    fn opens_legacy_workspace() {
+        let dir = std::env::temp_dir().join(format!("xin-legacy-ws-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("pages")).unwrap();
+        std::fs::create_dir_all(dir.join(".app")).unwrap();
+        {
+            let conn = Connection::open(dir.join(".app").join("index.sqlite")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE folder(id INTEGER PRIMARY KEY AUTOINCREMENT, parent_id INTEGER,
+                   name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE page(id INTEGER PRIMARY KEY AUTOINCREMENT, folder_id INTEGER,
+                   title TEXT NOT NULL, slug TEXT NOT NULL, rel_path TEXT NOT NULL UNIQUE,
+                   mtime INTEGER NOT NULL, created INTEGER NOT NULL);
+                 INSERT INTO page(folder_id,title,slug,rel_path,mtime,created)
+                   VALUES(NULL,'老页面','lao','pages/lao.md',1,1);",
+            )
+            .unwrap();
+        }
+        std::fs::write(dir.join("pages").join("lao.md"), "# 老页面\n").unwrap();
+        std::fs::write(
+            dir.join("pages").join("lao.json"),
+            r#"[{"id":"a","type":"heading","props":{"level":1},"content":[{"type":"text","text":"老页面","styles":{}}],"children":[]}]"#,
+        )
+        .unwrap();
+
+        let mut core = Core {
+            cfg: Config::default(),
+            cfg_path: dir.join("cfg.json"),
+            db: None,
+            ws: None,
+            search: None,
+            missing_ws: None,
+            load_error: None,
+        };
+        core.open_workspace(dir.clone()).unwrap();
+
+        let pages = core.page_list().unwrap();
+        assert_eq!(pages.len(), 1, "legacy page still listed");
+        assert_eq!(pages[0].title, "老页面");
+        assert!(pages[0].icon.is_none() && !pages[0].favorite, "new columns defaulted");
+        assert_eq!(core.db_list().unwrap().len(), 1, "database domain created on upgrade");
+        assert!(core.trash_list().unwrap().is_empty());
+
+        // soft delete + restore round trip on the upgraded schema
+        core.page_delete(pages[0].id).unwrap();
+        assert!(core.page_list().unwrap().is_empty());
+        assert_eq!(core.trash_list().unwrap().len(), 1);
+        core.trash_restore("page", pages[0].id).unwrap();
+        assert_eq!(core.page_list().unwrap().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

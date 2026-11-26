@@ -98,6 +98,8 @@ export default function GridView({
   onAddRow,
   onAddField,
   onDeleteField,
+  forceAdding = false,
+  onAddingDone,
 }: {
   fields: DbField[];
   rows: DbRow[];
@@ -105,10 +107,16 @@ export default function GridView({
   onAddRow: () => void;
   onAddField: (name: string, ty: FieldType, options?: string[]) => void;
   onDeleteField: (id: number) => void;
+  forceAdding?: boolean;
+  onAddingDone?: () => void;
 }) {
   const [adding, setAdding] = useState<{ name: string; ty: FieldType; opts: string } | null>(null);
   const [msOpen, setMsOpen] = useState<string | null>(null);
   const addRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (forceAdding) setAdding({ name: "", ty: "text", opts: "" });
+  }, [forceAdding]);
 
   const needsOptions = (t: FieldType) => t === "select" || t === "multi_select";
   const submit = () => {
@@ -121,6 +129,7 @@ export default function GridView({
       : undefined;
     onAddField(adding.name.trim(), adding.ty, options);
     setAdding(null);
+    onAddingDone?.();
   };
 
   useEffect(() => {

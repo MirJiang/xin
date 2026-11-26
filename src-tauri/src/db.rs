@@ -17,6 +17,8 @@ pub struct Database {
     pub views: Vec<View>,
     #[serde(default)]
     pub row_count: i64,
+    #[serde(default)]
+    pub favorite: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -66,7 +68,9 @@ pub fn ensure_schema(db: &Connection) -> Result<(), String> {
            id INTEGER PRIMARY KEY AUTOINCREMENT,
            name TEXT NOT NULL,
            created INTEGER NOT NULL,
-           mtime INTEGER NOT NULL);
+           mtime INTEGER NOT NULL,
+           favorite INTEGER NOT NULL DEFAULT 0,
+           deleted_at INTEGER);
          CREATE TABLE IF NOT EXISTS db_field(
            id INTEGER PRIMARY KEY AUTOINCREMENT,
            database_id INTEGER NOT NULL,
@@ -92,7 +96,25 @@ pub fn ensure_schema(db: &Connection) -> Result<(), String> {
          CREATE INDEX IF NOT EXISTS idx_row_db ON db_row(database_id);
          CREATE INDEX IF NOT EXISTS idx_view_db ON db_view(database_id);",
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    // migrations for workspaces created by earlier builds
+    for (col, ty) in [
+        ("favorite", "INTEGER NOT NULL DEFAULT 0"),
+        ("deleted_at", "INTEGER"),
+    ] {
+        let exists: i64 = db
+            .query_row(
+                &format!("SELECT COUNT(1) FROM pragma_table_info('db_meta') WHERE name='{col}'"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if exists == 0 {
+            db.execute(&format!("ALTER TABLE db_meta ADD COLUMN {col} {ty}"), [])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 fn opt_status_options() -> Value {
@@ -113,7 +135,7 @@ fn opt_priority_options() -> Value {
 
 pub fn list_databases(db: &Connection) -> Result<Vec<Database>, String> {
     let mut st = db
-        .prepare("SELECT id,name,created,mtime FROM db_meta ORDER BY id")
+        .prepare("SELECT id,name,created,mtime FROM db_meta WHERE deleted_at IS NULL ORDER BY id")
         .map_err(|e| e.to_string())?;
     let metas: Vec<(i64, String, i64, i64)> = st
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
@@ -130,6 +152,7 @@ pub fn list_databases(db: &Connection) -> Result<Vec<Database>, String> {
             fields: list_fields(db, id)?,
             views: list_views(db, id)?,
             row_count: row_count(db, id)?,
+            favorite: is_favorite(db, id)?,
         });
     }
     Ok(out)
@@ -149,7 +172,15 @@ pub fn get_database(db: &Connection, id: i64) -> Result<Database, String> {
         fields: list_fields(db, id)?,
         views: list_views(db, id)?,
         row_count: row_count(db, id)?,
+        favorite: is_favorite(db, id)?,
     })
+}
+
+fn is_favorite(db: &Connection, id: i64) -> Result<bool, String> {
+    let v: i64 = db
+        .query_row("SELECT COALESCE(favorite,0) FROM db_meta WHERE id=?1", [id], |r| r.get(0))
+        .unwrap_or(0);
+    Ok(v != 0)
 }
 
 fn touch(db: &Connection, id: i64) -> Result<(), String> {
@@ -210,6 +241,25 @@ pub fn delete_database(db: &Connection, id: i64) -> Result<(), String> {
     db.execute("DELETE FROM db_field WHERE database_id=?1", [id]).map_err(|e| e.to_string())?;
     db.execute("DELETE FROM db_view WHERE database_id=?1", [id]).map_err(|e| e.to_string())?;
     db.execute("DELETE FROM db_meta WHERE id=?1", [id]).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Soft delete: hide from lists but keep rows so it can be restored from trash.
+pub fn trash_database(db: &Connection, id: i64) -> Result<(), String> {
+    db.execute(
+        "UPDATE db_meta SET deleted_at=?1 WHERE id=?2",
+        params![now(), id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn set_favorite(db: &Connection, id: i64, favorite: bool) -> Result<(), String> {
+    db.execute(
+        "UPDATE db_meta SET favorite=?1 WHERE id=?2",
+        params![if favorite { 1 } else { 0 }, id],
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 

@@ -15,6 +15,15 @@ export interface Page {
   rel_path: string;
   mtime: number;
   created: number;
+  icon: string | null;
+  favorite: boolean;
+}
+export interface TrashItem {
+  kind: "page" | "database";
+  id: number;
+  title: string;
+  deleted_at: number;
+  subtitle: string | null;
 }
 export interface Hit {
   id: number;
@@ -75,6 +84,7 @@ export interface Database {
   fields: DbField[];
   views: DbView[];
   row_count: number;
+  favorite: boolean;
 }
 export interface DbRow {
   id: number;
@@ -173,4 +183,18 @@ export const api = {
     call<DbRow>("row_patch", { id, patch }),
   rowMove: (id: number, sort: number) => call<DbRow>("row_move", { id, sort }),
   rowDelete: (id: number) => call<void>("row_delete", { id }),
+
+  // trash / favorites / page meta (P2.5)
+  pagePurge: (id: number) => call<void>("page_purge", { id }),
+  pageSetIcon: (id: number, icon: string | null) => call<Page>("page_set_icon", { id, icon }),
+  pageSetFavorite: (id: number, favorite: boolean) =>
+    call<Page>("page_set_favorite", { id, favorite }),
+  dbSetFavorite: (id: number, favorite: boolean) =>
+    call<void>("db_set_favorite", { id, favorite }),
+  trashList: () => call<TrashItem[]>("trash_list"),
+  trashRestore: (kind: "page" | "database", id: number) =>
+    call<void>("trash_restore", { kind, id }),
+  trashPurge: (kind: "page" | "database", id: number) =>
+    call<void>("trash_purge", { kind, id }),
+  favoritesList: () => call<TrashItem[]>("favorites_list"),
 };

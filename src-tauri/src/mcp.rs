@@ -113,6 +113,9 @@ fn resolve_task_fields(core: &Core, db_id: i64, fields: &Value) -> Result<Value,
 
 fn call_tool(core: &Core, name: &str, args: &Value) -> Result<Value, String> {
     if core.ws.is_none() {
+        if let Some(err) = &core.load_error {
+            return Err(err.clone());
+        }
         if let Some(missing) = &core.missing_ws {
             return Err(format!(
                 "workspace not found: {missing} — fix config.json (workspace) or open a workspace in the app first"

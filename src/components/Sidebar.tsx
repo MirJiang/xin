@@ -8,34 +8,62 @@ import {
   Folder,
   FolderPlus,
   Pencil,
+  Search,
+  Star,
   Table2,
   Trash2,
+  Settings,
+  FolderOpen,
 } from "lucide-react";
 import { api } from "../api";
 import type { Folder as F, Page } from "../api";
 import { useApp } from "../store";
+import Dropdown from "./Dropdown";
 
 type Draft = { kind: "folder" | "page"; parent: number | null } | null;
 
-export default function Sidebar({ onOpen, onOpenDb }: { onOpen: (id: number) => void; onOpenDb: (id: number) => void }) {
-  const { folders, pages, sel, expanded, toggle, set, dbs, selDb } = useApp();
+/**
+ * AppFlowy sidebar structure (verified against appflowy_flutter
+ * workspace/presentation/home/menu/sidebar/sidebar.dart):
+ *   top menu → workspace/user card → search → new page → scrollable tree
+ *   (favorites, then "个人" section) → footer (trash | settings)
+ */
+export default function Sidebar({
+  onOpen,
+  onOpenDb,
+  onOpenTrash,
+  onOpenSettings,
+  onSearch,
+}: {
+  onOpen: (id: number) => void;
+  onOpenDb: (id: number) => void;
+  onOpenTrash: () => void;
+  onOpenSettings: () => void;
+  onSearch: () => void;
+}) {
+  const { folders, pages, sel, selDb, expanded, toggle, set, dbs, favorites, ws, view } = useApp();
   const [draft, setDraft] = useState<Draft>(null);
   const [draftName, setDraftName] = useState("");
   const [renaming, setRenaming] = useState<{ kind: "folder" | "page"; id: number } | null>(null);
   const [renameName, setRenameName] = useState("");
+  const [personal, setPersonal] = useState(true);
 
   const refresh = async () => {
-    const [folders, pages, dbs] = await Promise.all([
+    const [folders, pages, dbs, favorites] = await Promise.all([
       api.folderList(),
       api.pageList(),
       api.dbList(),
+      api.favoritesList(),
     ]);
     const cur = useApp.getState().sel;
-    const patch: Partial<ReturnType<typeof useApp.getState>> = { folders, pages, dbs };
-    if (cur != null && !pages.some((p) => p.id === cur)) {
-      patch.sel = pages[0]?.id ?? null;
-    }
+    const patch: Partial<ReturnType<typeof useApp.getState>> = { folders, pages, dbs, favorites };
+    if (cur != null && !pages.some((p) => p.id === cur)) patch.sel = pages[0]?.id ?? null;
     set(patch);
+  };
+
+  const startNewPage = (folderId: number | null) => {
+    setDraft({ kind: "page", parent: folderId });
+    setDraftName("");
   };
 
   const commitDraft = async () => {
@@ -65,7 +93,7 @@ export default function Sidebar({ onOpen, onOpenDb }: { onOpen: (id: number) => 
   };
 
   const del = async (kind: "folder" | "page", id: number, name: string) => {
-    if (!window.confirm(`删除「${name}」？${kind === "folder" ? "其下所有页面一并删除。" : ""}`)) return;
+    if (!window.confirm(`删除「${name}」？${kind === "folder" ? "其下所有页面一并删除。" : "会移到回收站，可还原。"}`)) return;
     if (kind === "folder") await api.folderDelete(id);
     else {
       await api.pageDelete(id);
@@ -82,11 +110,11 @@ export default function Sidebar({ onOpen, onOpenDb }: { onOpen: (id: number) => 
   const pageRow = (p: Page, depth: number) => (
     <div
       key={"p" + p.id}
-      className={"row page" + (sel === p.id ? " active" : "")}
+      className={"row page" + (sel === p.id && view === "editor" ? " active" : "")}
       style={{ paddingLeft: 10 + depth * 14 }}
       onClick={() => onOpen(p.id)}
     >
-      <FileText size={15} className="row-ico" />
+      {p.icon ? <span className="row-emoji">{p.icon}</span> : <FileText size={15} className="row-ico" />}
       {renaming?.kind === "page" && renaming.id === p.id ? (
         <input
           className="inline-input"
@@ -98,15 +126,31 @@ export default function Sidebar({ onOpen, onOpenDb }: { onOpen: (id: number) => 
           onClick={(e) => e.stopPropagation()}
         />
       ) : (
-        <span className="row-name">{p.title}</span>
+        <span className="row-name">{p.title || "未命名"}</span>
       )}
       <span className="row-actions" onClick={(e) => e.stopPropagation()}>
-        <button title="重命名" onClick={() => startRename("page", p.id, p.title)}>
-          <Pencil size={13} />
-        </button>
-        <button title="删除" onClick={() => del("page", p.id, p.title)}>
-          <Trash2 size={13} />
-        </button>
+        <Dropdown
+          label="页面菜单"
+          items={[
+            {
+              key: "fav",
+              label: p.favorite ? "取消收藏" : "收藏",
+              icon: <Star size={13} />,
+              onSelect: async () => {
+                await api.pageSetFavorite(p.id, !p.favorite);
+                refresh();
+              },
+            },
+            { key: "ren", label: "重命名", icon: <Pencil size={13} />, onSelect: () => startRename("page", p.id, p.title) },
+            {
+              key: "del",
+              label: "移到回收站",
+              icon: <Trash2 size={13} />,
+              danger: true,
+              onSelect: () => del("page", p.id, p.title),
+            },
+          ]}
+        />
       </span>
     </div>
   );
@@ -152,10 +196,23 @@ export default function Sidebar({ onOpen, onOpenDb }: { onOpen: (id: number) => 
             </span>
           )}
           <span className="row-actions">
-            <button title="新建页面" onClick={() => { set({ expanded: { ...expanded, [f.id]: true } }); setDraft({ kind: "page", parent: f.id }); setDraftName(""); }}>
+            <button
+              title="新建页面"
+              onClick={() => {
+                set({ expanded: { ...expanded, [f.id]: true } });
+                startNewPage(f.id);
+              }}
+            >
               <FilePlus2 size={13} />
             </button>
-            <button title="新建子文件夹" onClick={() => { set({ expanded: { ...expanded, [f.id]: true } }); setDraft({ kind: "folder", parent: f.id }); setDraftName(""); }}>
+            <button
+              title="新建子文件夹"
+              onClick={() => {
+                set({ expanded: { ...expanded, [f.id]: true } });
+                setDraft({ kind: "folder", parent: f.id });
+                setDraftName("");
+              }}
+            >
               <FolderPlus size={13} />
             </button>
             <button title="重命名" onClick={() => startRename("folder", f.id, f.name)}>
@@ -178,58 +235,153 @@ export default function Sidebar({ onOpen, onOpenDb }: { onOpen: (id: number) => 
   };
 
   const rootPages = pages.filter((p) => p.folder_id === null);
+  const wsName = ws ? ws.split(/[\\/]/).filter(Boolean).pop() : "工作区";
+  const favPages = favorites.filter((f) => f.kind === "page");
+  const favDbs = favorites.filter((f) => f.kind === "database");
 
   return (
     <aside className="sidebar">
-      <div className="side-head">
-        <span>页面</span>
-        <span className="side-head-actions">
-          <button title="新建根文件夹" onClick={() => { setDraft({ kind: "folder", parent: null }); setDraftName(""); }}>
-            <FolderPlus size={15} />
-          </button>
-          <button title="新建根页面" onClick={() => { setDraft({ kind: "page", parent: null }); setDraftName(""); }}>
-            <FilePlus2 size={15} />
-          </button>
+      {/* workspace card (AppFlowy: SidebarWorkspace / SidebarUser) */}
+      <div className="ws-card">
+        <span className="ws-avatar">{(wsName ?? "X").slice(0, 1).toUpperCase()}</span>
+        <span className="ws-name" title={ws ?? ""}>
+          {wsName}
         </span>
+        <Dropdown
+          label="工作区菜单"
+          align="left"
+          items={[
+            { key: "settings", label: "设置…", icon: <Settings size={13} />, onSelect: onOpenSettings },
+            { key: "trash", label: "回收站", icon: <Trash2 size={13} />, onSelect: onOpenTrash },
+            { key: "search", label: "搜索（Ctrl+P）", icon: <Search size={13} />, onSelect: onSearch },
+            {
+              key: "folder",
+              label: "新建文件夹",
+              icon: <FolderPlus size={13} />,
+              onSelect: () => {
+                set({ expanded: { ...expanded } });
+                setDraft({ kind: "folder", parent: null });
+                setDraftName("");
+              },
+            },
+          ]}
+        />
       </div>
-      <div className="tree">
-        {folders.filter((f) => f.parent_id === null).map((f) => folderNode(f, 0))}
-        {rootPages.map((p) => pageRow(p, 0))}
-        {draft?.parent === null && draftRow(0)}
-        {folders.length === 0 && pages.length === 0 && !draft && (
-          <div className="tree-empty">还没有页面，点右上角 ＋ 新建。</div>
+
+      {/* search */}
+      <button className="side-search" onClick={onSearch} title="搜索（Ctrl+P）">
+        <Search size={15} />
+        <span>搜索</span>
+        <span className="kbd">Ctrl P</span>
+      </button>
+
+      {/* new page */}
+      <button className="side-new" onClick={() => startNewPage(null)}>
+        <FilePlus2 size={15} />
+        <span>新建页面</span>
+      </button>
+
+      <div className="side-scroll">
+        {/* favorites */}
+        {favorites.length > 0 && (
+          <>
+            <div className="sec-head">收藏</div>
+            {favPages.map((f) => (
+              <div
+                key={"fav" + f.id}
+                className={"row page" + (sel === f.id && view === "editor" ? " active" : "")}
+                style={{ paddingLeft: 10 }}
+                onClick={() => onOpen(f.id)}
+              >
+                <Star size={14} className="row-ico star" />
+                <span className="row-name">{f.title}</span>
+              </div>
+            ))}
+            {favDbs.map((f) => (
+              <div
+                key={"favdb" + f.id}
+                className={"row db-row" + (selDb === f.id ? " active" : "")}
+                style={{ paddingLeft: 10 }}
+                onClick={() => onOpenDb(f.id)}
+              >
+                <Star size={14} className="row-ico star" />
+                <span className="row-name">{f.title}</span>
+              </div>
+            ))}
+          </>
+        )}
+
+        {/* personal section (AppFlowy: PersonalSectionFolder for local workspaces) */}
+        <div className="sec-head sec-head-row">
+          <button className="sec-toggle" onClick={() => setPersonal((v) => !v)}>
+            {personal ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            <span>个人</span>
+          </button>
+          <span className="sec-actions">
+            <button title="在此新建页面" onClick={() => startNewPage(null)}>
+              <FilePlus2 size={13} />
+            </button>
+            <button
+              title="新建文件夹"
+              onClick={() => {
+                setPersonal(true);
+                setDraft({ kind: "folder", parent: null });
+                setDraftName("");
+              }}
+            >
+              <FolderPlus size={13} />
+            </button>
+          </span>
+        </div>
+        {personal && (
+          <div>
+            {folders.filter((f) => f.parent_id === null).map((f) => folderNode(f, 0))}
+            {rootPages.map((p) => pageRow(p, 0))}
+            {dbs.map((d) => (
+              <div
+                key={"db" + d.id}
+                className={"row db-row" + (selDb === d.id ? " active" : "")}
+                style={{ paddingLeft: 10 }}
+                onClick={() => onOpenDb(d.id)}
+              >
+                <Table2 size={15} className="row-ico" />
+                <span className="row-name">{d.name}</span>
+                <span className="row-count">{d.row_count}</span>
+              </div>
+            ))}
+            {draft?.parent === null && draftRow(0)}
+            {folders.length === 0 && pages.length === 0 && dbs.length === 0 && !draft && (
+              <div className="tree-empty">还没有页面，点「新建页面」。</div>
+            )}
+          </div>
         )}
       </div>
-      <div className="side-head db-head">
-        <span>数据库</span>
-        <span className="side-head-actions">
-          <button
-            title="新建数据库"
-            onClick={async () => {
-              const name = window.prompt("数据库名称", "新数据库");
-              if (!name) return;
-              const d = await api.dbCreate(name);
-              await refresh();
-              onOpenDb(d.id);
-            }}
-          >
-            <Table2 size={15} />
-          </button>
-        </span>
-      </div>
-      <div className="tree db-tree">
-        {dbs.map((d) => (
-          <div
-            key={"db" + d.id}
-            className={"row db-row" + (selDb === d.id ? " active" : "")}
-            onClick={() => onOpenDb(d.id)}
-          >
-            <Table2 size={15} className="row-ico" />
-            <span className="row-name">{d.name}</span>
-            <span className="row-count">{d.row_count}</span>
-          </div>
-        ))}
-        {dbs.length === 0 && <div className="tree-empty">没有数据库。</div>}
+
+      {/* footer: trash | settings (AppFlowy SidebarFooter) */}
+      <div className="side-footer">
+        <button
+          className={"foot-btn" + (view === "trash" ? " on" : "")}
+          onClick={onOpenTrash}
+          title="回收站"
+        >
+          <Trash2 size={15} />
+          <span>回收站</span>
+        </button>
+        <span className="foot-sep" />
+        <button className="foot-btn" onClick={onOpenSettings} title="设置">
+          <Settings size={15} />
+          <span>设置</span>
+        </button>
+        <span className="foot-sep" />
+        <button
+          className="foot-btn"
+          title="打开/切换工作区"
+          onClick={() => {
+            set({ settingsOpen: true });
+          }}
+        >
+          <FolderOpen size={15} />
+        </button>
       </div>
     </aside>
   );

@@ -1,15 +1,28 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Plus, Table2, KanbanSquare, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { Database, DbField, DbRow, FieldType } from "../api";
 import { useApp } from "../store";
 import GridView from "./GridView";
 import BoardView from "./BoardView";
+import DbToolbar, { type SortSpec } from "./DbToolbar";
+
+function cmp(a: unknown, b: unknown): number {
+  if (a == null && b == null) return 0;
+  if (a == null) return 1;
+  if (b == null) return -1;
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
+  return String(a).localeCompare(String(b), "zh-Hans-CN");
+}
 
 export default function DbPane({ id }: { id: number }) {
   const { set, selViewId } = useApp();
   const [db, setDb] = useState<Database | null>(null);
   const [rows, setRows] = useState<DbRow[]>([]);
+  const [hidden, setHidden] = useState<Set<number>>(new Set());
+  const [sort, setSort] = useState<SortSpec | null>(null);
+  const [addingField, setAddingField] = useState(false);
 
   const load = useCallback(async () => {
     const r = await api.dbLoad(id);
@@ -21,10 +34,22 @@ export default function DbPane({ id }: { id: number }) {
     load();
   }, [load]);
 
-  if (!db) return <div className="pane-empty">加载中…</div>;
-
-  const view = db.views.find((v) => v.id === selViewId) ?? db.views[0];
+  const view = db?.views.find((v) => v.id === selViewId) ?? db?.views[0];
   const isBoard = view?.type === "board";
+
+  // hooks must run before any early return
+  const visibleFields = useMemo(
+    () => (db ? db.fields.filter((f) => !hidden.has(f.id)) : []),
+    [db, hidden],
+  );
+  const sortedRows = useMemo(() => {
+    if (!sort) return rows;
+    const key = String(sort.fieldId);
+    const arr = [...rows].sort((a, b) => cmp(a.data[key], b.data[key]));
+    return sort.desc ? arr.reverse() : arr;
+  }, [rows, sort]);
+
+  if (!db) return <div className="pane-empty">加载中…</div>;
 
   const patch = async (rowId: number, fieldId: number, value: unknown) => {
     const row = rows.find((r) => r.id === rowId);
@@ -70,8 +95,19 @@ export default function DbPane({ id }: { id: number }) {
     set({ dbs: useApp.getState().dbs.map((x) => (x.id === id ? { ...x, name: d.name } : x)) });
   };
 
+  const renameField = async (fieldId: number, name: string) => {
+    await api.fieldUpdate(fieldId, name, undefined);
+    await load();
+  };
+
+  const groupBy = async (fieldId: number) => {
+    if (!view) return;
+    await api.viewUpdate(view.id, undefined, { ...(view.config ?? {}), groupBy: fieldId });
+    await load();
+  };
+
   const deleteDb = async () => {
-    if (!window.confirm(`删除数据库「${db.name}」及其全部行？`)) return;
+    if (!window.confirm(`把数据库「${db.name}」移到回收站？（可在回收站还原）`)) return;
     await api.dbDelete(id);
     const s = useApp.getState();
     s.set({ selDb: null, dbs: s.dbs.filter((x) => x.id !== id) });
@@ -112,11 +148,30 @@ export default function DbPane({ id }: { id: number }) {
           </button>
         </div>
       </div>
+      <DbToolbar
+        fields={db.fields}
+        views={db.views}
+        view={view}
+        hidden={hidden}
+        sort={sort}
+        onToggleField={(fid) =>
+          setHidden((h) => {
+            const n = new Set(h);
+            if (n.has(fid)) n.delete(fid);
+            else n.add(fid);
+            return n;
+          })
+        }
+        onRenameField={renameField}
+        onSort={setSort}
+        onGroupBy={groupBy}
+        onAddField={() => setAddingField(true)}
+      />
       <div className="db-body">
         {isBoard ? (
           <BoardView
-            fields={db.fields}
-            rows={rows}
+            fields={visibleFields}
+            rows={sortedRows}
             groupFieldId={view?.config?.groupBy ?? null}
             onPatch={patch}
             onAddRow={addRow}
@@ -124,12 +179,14 @@ export default function DbPane({ id }: { id: number }) {
           />
         ) : (
           <GridView
-            fields={db.fields}
-            rows={rows}
+            fields={visibleFields}
+            rows={sortedRows}
             onPatch={patch}
             onAddRow={() => addRow()}
             onAddField={addField}
             onDeleteField={deleteField}
+            forceAdding={addingField}
+            onAddingDone={() => setAddingField(false)}
           />
         )}
       </div>

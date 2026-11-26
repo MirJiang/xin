@@ -1,7 +1,7 @@
 import { create } from "zustand";
-import type { Config, Database, Folder, Hit, Msg, Page } from "./api";
+import type { Config, Database, Folder, Hit, Msg, Page, TrashItem } from "./api";
 
-export type View = "editor" | "search";
+export type View = "editor" | "search" | "trash";
 
 interface AppState {
   ws: string | null;
@@ -10,6 +10,7 @@ interface AppState {
   folders: Folder[];
   pages: Page[];
   dbs: Database[];
+  favorites: TrashItem[];
   sel: number | null;
   selDb: number | null;
   selViewId: number | null;
@@ -35,6 +36,7 @@ export const useApp = create<AppState>((set) => ({  ws: null,
   folders: [],
   pages: [],
   dbs: [],
+  favorites: [],
   sel: null,
   selDb: null,
   selViewId: null,
