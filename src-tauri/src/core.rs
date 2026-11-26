@@ -598,7 +598,7 @@ impl Core {
             return self.page_purge(id);
         }
         if kind == "database" {
-            return crate::db::delete_database(self.db()?, id);
+            return self.db_purge(id);
         }
         Err(format!("unknown trash kind: {kind}"))
     }
@@ -901,6 +901,8 @@ mod tests {
         core.trash_restore("page", pages[0].id).unwrap();
         assert_eq!(core.page_list().unwrap().len(), 1);
 
+        // Windows keeps mmap handles open until the index is dropped
+        drop(core);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
