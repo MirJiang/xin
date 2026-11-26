@@ -10,10 +10,23 @@ Tauri 2（Rust + 系统 WebView2）+ React/TypeScript/Vite + BlockNote 块编辑
 
 ```pwsh
 pnpm install
-pnpm tauri dev        # 开发窗口
+pnpm tauri dev        # 桌面开发窗口
 pnpm build            # 前端产物 dist/
 cd src-tauri; cargo build --release --features tauri/custom-protocol   # 单文件 exe（内嵌 dist）
 ```
+
+## Web 模式 / MCP / 测试
+
+```pwsh
+pnpm dev                                       # web 前端（5173）
+.\src-tauri\target\debug\xin.exe --bridge 8788  # web 后端桥（同 Core，CORS+SSE）
+.\src-tauri\target\debug\xin.exe --mcp          # agent 用 MCP stdio server
+node scripts\mcp-test.cjs                       # MCP 真实数据回归
+node scripts\mock-ai.cjs                        # 本地 mock AI provider（8787）
+```
+
+- P0 验证报告：[docs/P0-spike-验证报告.md](docs/P0-spike-验证报告.md)
+- P1 验证报告：[docs/P1-MVP-验证报告.md](docs/P1-MVP-验证报告.md)
 
 ## 结构
 

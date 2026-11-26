@@ -1,7 +1,6 @@
 //! tantivy full-text index with CJK-friendly bigram tokenizer.
 use serde::Serialize;
 use std::path::Path;
-use std::sync::Mutex;
 use tantivy::query::QueryParser;
 use tantivy::schema::{Field, Schema, STORED, TEXT, TextFieldIndexing, Value as _};
 use tantivy::tokenizer::{NgramTokenizer, TextAnalyzer};
@@ -9,7 +8,6 @@ use tantivy::{Index, IndexReader, IndexWriter, TantivyDocument};
 
 pub struct SearchIndex {
     index: Index,
-    writer: Mutex<IndexWriter>,
     reader: IndexReader,
     f_id: Field,
     f_title: Field,
@@ -50,38 +48,54 @@ impl SearchIndex {
         index
             .tokenizers()
             .register("cjk", TextAnalyzer::from(NgramTokenizer::new(2, 2, false).map_err(|e| e.to_string())?));
-        let writer = index.writer(50_000_000).map_err(|e| e.to_string())?;
+        let writer = index.writer::<TantivyDocument>(50_000_000).map_err(|e| e.to_string())?;
+        drop(writer);
         let reader = index.reader().map_err(|e| e.to_string())?;
-        Ok(Self { index, writer: Mutex::new(writer), reader, f_id, f_title, f_body })
+        Ok(Self { index, reader, f_id, f_title, f_body })
+    }
+
+    /// Acquire the index writer per operation so GUI and MCP can share one workspace.
+    /// The writer lock is exclusive; retry while another process holds it.
+    fn with_writer<T>(&self, f: impl FnOnce(&mut IndexWriter<TantivyDocument>) -> Result<T, String>) -> Result<T, String> {
+        for attempt in 0..60 {
+            match self.index.writer::<TantivyDocument>(15_000_000) {
+                Ok(mut w) => {
+                    let out = f(&mut w);
+                    let committed = w.commit().map_err(|e| e.to_string());
+                    drop(w);
+                    let _ = self.reader.reload();
+                    return out.and_then(|v| committed.map(|_| v));
+                }
+                Err(tantivy::TantivyError::LockFailure(tantivy::directory::error::LockError::LockBusy, _)) => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    let _ = attempt;
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Err("search index busy (writer lock held by another process)".into())
     }
 
     pub fn upsert(&self, id: i64, title: &str, body: &str) -> Result<(), String> {
-        let mut w = self.writer.lock().unwrap();
-        w.delete_term(tantivy::Term::from_field_u64(self.f_id, id as u64));
-        let mut doc = TantivyDocument::new();
-        doc.add_u64(self.f_id, id as u64);
-        doc.add_text(self.f_title, title);
-        doc.add_text(self.f_body, body);
-        w.add_document(doc).map_err(|e| e.to_string())?;
-        w.commit().map_err(|e| e.to_string())?;
-        self.reader.reload().map_err(|e| e.to_string())?;
-        Ok(())
+        self.with_writer(|w| {
+            w.delete_term(tantivy::Term::from_field_u64(self.f_id, id as u64));
+            let mut doc = TantivyDocument::new();
+            doc.add_u64(self.f_id, id as u64);
+            doc.add_text(self.f_title, title);
+            doc.add_text(self.f_body, body);
+            w.add_document(doc).map_err(|e| e.to_string()).map(|_| ())
+        })
     }
 
     pub fn delete(&self, id: i64) -> Result<(), String> {
-        let mut w = self.writer.lock().unwrap();
-        w.delete_term(tantivy::Term::from_field_u64(self.f_id, id as u64));
-        w.commit().map_err(|e| e.to_string())?;
-        self.reader.reload().map_err(|e| e.to_string())?;
-        Ok(())
+        self.with_writer(|w| {
+            w.delete_term(tantivy::Term::from_field_u64(self.f_id, id as u64));
+            Ok(())
+        })
     }
 
     pub fn clear(&self) -> Result<(), String> {
-        let mut w = self.writer.lock().unwrap();
-        w.delete_all_documents().map_err(|e| e.to_string())?;
-        w.commit().map_err(|e| e.to_string())?;
-        self.reader.reload().map_err(|e| e.to_string())?;
-        Ok(())
+        self.with_writer(|w| w.delete_all_documents().map_err(|e| e.to_string()).map(|_| ()))
     }
 
     pub fn query(&self, q: &str, limit: usize) -> Result<Vec<Hit>, String> {

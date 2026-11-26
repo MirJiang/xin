@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { ArrowUp, FileDown, FileUp, Sparkles, X } from "lucide-react";
-import { api } from "../api";
+import { api, onAiEvent } from "../api";
 import type { Msg } from "../api";
 import { useApp } from "../store";
 
@@ -12,23 +11,20 @@ export default function AiPanel() {
   const streamBuf = useRef("");
 
   useEffect(() => {
-    const un1 = listen<{ id: string; delta: string }>("ai-delta", (e) => {
-      streamBuf.current += e.payload.delta;
-      const text = streamBuf.current;
-      set((() => {
+    const un = onAiEvent((event, payload) => {
+      if (event === "ai-delta") {
+        const p = payload as { id: string; delta: string };
+        streamBuf.current += p.delta;
+        const text = streamBuf.current;
         const cur = useApp.getState().chat;
         const next = [...cur];
         next[next.length - 1] = { role: "assistant", content: text };
-        return { chat: next };
-      })());
+        set({ chat: next });
+      } else if (event === "ai-done") {
+        set({ streaming: false });
+      }
     });
-    const un2 = listen<{ id: string; text: string }>("ai-done", () => {
-      set({ streaming: false });
-    });
-    return () => {
-      un1.then((f) => f());
-      un2.then((f) => f());
-    };
+    return un;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

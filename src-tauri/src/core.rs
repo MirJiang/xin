@@ -106,6 +106,7 @@ impl Core {
         std::fs::create_dir_all(path.join("pages")).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(path.join(".app")).map_err(|e| e.to_string())?;
         let db = Connection::open(path.join(".app").join("index.sqlite")).map_err(|e| e.to_string())?;
+        db.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS folder(
                id INTEGER PRIMARY KEY AUTOINCREMENT,

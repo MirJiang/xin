@@ -97,7 +97,7 @@ fn call_tool(core: &Core, name: &str, args: &Value) -> Result<Value, String> {
 }
 
 pub fn run_stdio(mut core: Core) {
-    if core.ws.is_none() {
+    if core.ws.is_none() && core.cfg.workspace.is_none() {
         let _ = core.open_workspace(crate::core::default_workspace());
     }
     let stdin = std::io::stdin();

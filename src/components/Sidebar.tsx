@@ -25,7 +25,12 @@ export default function Sidebar({ onOpen }: { onOpen: (id: number) => void }) {
 
   const refresh = async () => {
     const [folders, pages] = await Promise.all([api.folderList(), api.pageList()]);
-    set({ folders, pages });
+    const cur = useApp.getState().sel;
+    const patch: Partial<ReturnType<typeof useApp.getState>> = { folders, pages };
+    if (cur != null && !pages.some((p) => p.id === cur)) {
+      patch.sel = pages[0]?.id ?? null;
+    }
+    set(patch);
   };
 
   const commitDraft = async () => {
