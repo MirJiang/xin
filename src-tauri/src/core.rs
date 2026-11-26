@@ -251,6 +251,9 @@ impl Core {
     pub fn view_update(&self, id: i64, name: Option<&str>, config: Option<Value>) -> Result<crate::db::View, String> {
         crate::db::update_view(self.db()?, id, name, config)
     }
+    pub fn view_create(&self, db_id: i64, name: &str, ty: &str) -> Result<crate::db::View, String> {
+        crate::db::create_view(self.db()?, db_id, name, ty)
+    }
     pub fn row_list(&self, db_id: i64) -> Result<Vec<crate::db::Row>, String> {
         crate::db::list_rows(self.db()?, db_id)
     }
@@ -645,6 +648,27 @@ impl Core {
 
     pub fn db_set_favorite(&self, id: i64, favorite: bool) -> Result<(), String> {
         crate::db::set_favorite(self.db()?, id, favorite)
+    }
+
+    // ---------- sync (git) ----------
+
+    pub fn sync_status(&self) -> Result<crate::sync::SyncStatus, String> {
+        Ok(crate::sync::status(self.ws()?))
+    }
+    pub fn sync_init(&self) -> Result<crate::sync::SyncStatus, String> {
+        crate::sync::init(self.ws()?)
+    }
+    pub fn sync_set_remote(&self, url: &str) -> Result<crate::sync::SyncStatus, String> {
+        crate::sync::set_remote(self.ws()?, url)
+    }
+    pub fn sync_commit(&self, message: &str) -> Result<crate::sync::SyncStatus, String> {
+        crate::sync::commit(self.ws()?, message)
+    }
+    pub fn sync_pull(&self) -> Result<crate::sync::SyncStatus, String> {
+        crate::sync::pull(self.ws()?)
+    }
+    pub fn sync_push(&self) -> Result<crate::sync::SyncStatus, String> {
+        crate::sync::push(self.ws()?)
     }
 
     fn slugify(title: &str) -> String {

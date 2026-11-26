@@ -217,6 +217,11 @@ pub fn create_database(db: &Connection, name: &str, fields: Option<Vec<(String, 
         .find(|f| f.ty == "select")
         .map(|f| f.id)
         .unwrap_or(0);
+    let date_field = list_fields(db, id)?
+        .into_iter()
+        .find(|f| f.ty == "date")
+        .map(|f| f.id)
+        .unwrap_or(0);
     db.execute(
         "INSERT INTO db_view(database_id,name,type,config,sort) VALUES(?1,'表格','grid','{}',0)",
         params![id],
@@ -227,7 +232,69 @@ pub fn create_database(db: &Connection, name: &str, fields: Option<Vec<(String, 
         params![id, json!({ "groupBy": status_field }).to_string()],
     )
     .map_err(|e| e.to_string())?;
+    db.execute(
+        "INSERT INTO db_view(database_id,name,type,config,sort) VALUES(?1,'日历','calendar',?2,2)",
+        params![id, json!({ "dateField": date_field }).to_string()],
+    )
+    .map_err(|e| e.to_string())?;
     get_database(db, id)
+}
+
+/// Adds a view (grid/board/calendar); calendar needs a date field, board a select field.
+pub fn create_view(db: &Connection, database_id: i64, name: &str, ty: &str) -> Result<View, String> {
+    let fields = list_fields(db, database_id)?;
+    let cfg = match ty {
+        "grid" => json!({}),
+        "board" => {
+            let f = fields
+                .iter()
+                .find(|f| f.ty == "select")
+                .ok_or("board view needs a select field")?;
+            json!({ "groupBy": f.id })
+        }
+        "calendar" => {
+            let f = fields
+                .iter()
+                .find(|f| f.ty == "date")
+                .ok_or("calendar view needs a date field")?;
+            json!({ "dateField": f.id })
+        }
+        _ => return Err(format!("unsupported view type: {ty}")),
+    };
+    let next: i64 = db
+        .query_row(
+            "SELECT COALESCE(MAX(sort)+1,0) FROM db_view WHERE database_id=?1",
+            [database_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    db.execute(
+        "INSERT INTO db_view(database_id,name,type,config,sort) VALUES(?1,?2,?3,?4,?5)",
+        params![database_id, name, ty, cfg.to_string(), next],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = db.last_insert_rowid();
+    db.query_row(
+        "SELECT id,database_id,name,type,config,sort FROM db_view WHERE id=?1",
+        [id],
+        |r| row_to_view(r),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Adds a calendar view to databases created before P3 (idempotent).
+pub fn ensure_calendar_view(db: &Connection, database_id: i64) -> Result<(), String> {
+    let n: i64 = db
+        .query_row(
+            "SELECT COUNT(1) FROM db_view WHERE database_id=?1 AND type='calendar'",
+            [database_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if n == 0 && list_fields(db, database_id)?.iter().any(|f| f.ty == "date") {
+        create_view(db, database_id, "日历", "calendar")?;
+    }
+    Ok(())
 }
 
 pub fn rename_database(db: &Connection, id: i64, name: &str) -> Result<Database, String> {
@@ -466,6 +533,19 @@ pub fn ensure_default_task_db(db: &Connection) -> Result<(), String> {
     if n == 0 {
         create_database(db, "任务", None)?;
     }
+    // older workspaces: make sure every database has a calendar view when it has a date field
+    let ids: Vec<i64> = {
+        let mut st = db.prepare("SELECT id FROM db_meta WHERE deleted_at IS NULL").map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map([], |r| r.get(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<i64>, _>>()
+            .map_err(|e| e.to_string())?;
+        rows
+    };
+    for id in ids {
+        ensure_calendar_view(db, id)?;
+    }
     Ok(())
 }
 
@@ -487,7 +567,7 @@ mod tests {
         assert_eq!(dbs[0].name, "任务");
         let names: Vec<_> = dbs[0].fields.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, vec!["名称", "状态", "负责人", "优先级", "截止日期", "已完成"]);
-        assert_eq!(dbs[0].views.len(), 2, "grid + board views");
+        assert_eq!(dbs[0].views.len(), 3, "grid + board + calendar views");
         let status = dbs[0].fields.iter().find(|f| f.name == "状态").unwrap();
         let opts = status.config["options"].as_array().unwrap();
         assert_eq!(opts.len(), 3);
@@ -535,5 +615,32 @@ mod tests {
         assert_eq!(list_databases(&c).unwrap().len(), 1);
         assert_eq!(list_views(&c, extra.id).unwrap().len(), 0, "views cascade-deleted");
         assert_eq!(list_fields(&c, extra.id).unwrap().len(), 0, "fields cascade-deleted");
+    }
+
+    #[test]
+    fn calendar_view_defaults_and_creation() {
+        let c = mem();
+        let dbs = list_databases(&c).unwrap();
+        let db = &dbs[0];
+        let cal = db.views.iter().find(|v| v.ty == "calendar").expect("default calendar view");
+        let date_field = db.fields.iter().find(|f| f.ty == "date").unwrap();
+        assert_eq!(cal.config["dateField"].as_i64().unwrap(), date_field.id, "calendar uses 截止日期");
+        assert_eq!(db.views.len(), 3, "grid + board + calendar");
+
+        // idempotent: ensuring again does not duplicate
+        ensure_calendar_view(&c, db.id).unwrap();
+        assert_eq!(list_views(&c, db.id).unwrap().len(), 3);
+
+        // a database without a date field cannot get a calendar view
+        let no_date = create_database(
+            &c,
+            "无日期",
+            Some(vec![("名称".into(), "text".into(), json!({}))]),
+        )
+        .unwrap();
+        assert!(create_view(&c, no_date.id, "日历", "calendar").is_err(), "calendar needs a date field");
+        assert!(create_view(&c, no_date.id, "看板", "board").is_err(), "board needs a select field");
+        let grid = create_view(&c, no_date.id, "表格 2", "grid").unwrap();
+        assert_eq!(grid.ty, "grid");
     }
 }

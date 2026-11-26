@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Plus, Table2, KanbanSquare, Trash2 } from "lucide-react";
+import { Plus, Table2, KanbanSquare, CalendarDays, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { Database, DbField, DbRow, FieldType } from "../api";
 import { useApp } from "../store";
 import GridView from "./GridView";
 import BoardView from "./BoardView";
+import CalendarView from "./CalendarView";
 import DbToolbar, { type SortSpec } from "./DbToolbar";
+import Dropdown from "./Dropdown";
 
 function cmp(a: unknown, b: unknown): number {
   if (a == null && b == null) return 0;
@@ -36,6 +38,7 @@ export default function DbPane({ id }: { id: number }) {
 
   const view = db?.views.find((v) => v.id === selViewId) ?? db?.views[0];
   const isBoard = view?.type === "board";
+  const isCalendar = view?.type === "calendar";
 
   // hooks must run before any early return
   const visibleFields = useMemo(
@@ -117,7 +120,9 @@ export default function DbPane({ id }: { id: number }) {
     <div className="editor-wrap">
       <div className="editor-head">
         <div className="db-head-left">
-          <span className="db-ico">{isBoard ? <KanbanSquare size={16} /> : <Table2 size={16} />}</span>
+          <span className="db-ico">
+            {isBoard ? <KanbanSquare size={16} /> : isCalendar ? <CalendarDays size={16} /> : <Table2 size={16} />}
+          </span>
           <input
             className="db-title"
             defaultValue={db.name}
@@ -135,10 +140,46 @@ export default function DbPane({ id }: { id: number }) {
                 className={"view-tab" + (v.id === view?.id ? " on" : "")}
                 onClick={() => set({ selViewId: v.id })}
               >
-                {v.type === "board" ? <KanbanSquare size={14} /> : <Table2 size={14} />}
+                {v.type === "board" ? (
+                  <KanbanSquare size={14} />
+                ) : v.type === "calendar" ? (
+                  <CalendarDays size={14} />
+                ) : (
+                  <Table2 size={14} />
+                )}
                 {v.name}
               </button>
             ))}
+            <Dropdown
+              label="新建视图"
+              trigger={<Plus size={14} />}
+              items={[
+                {
+                  key: "grid",
+                  label: "表格视图",
+                  onSelect: async () => {
+                    await api.viewCreate(id, "表格 " + (db.views.length + 1), "grid");
+                    await load();
+                  },
+                },
+                {
+                  key: "board",
+                  label: "看板视图",
+                  onSelect: async () => {
+                    await api.viewCreate(id, "看板 " + (db.views.length + 1), "board");
+                    await load();
+                  },
+                },
+                {
+                  key: "calendar",
+                  label: "日历视图",
+                  onSelect: async () => {
+                    await api.viewCreate(id, "日历 " + (db.views.length + 1), "calendar");
+                    await load();
+                  },
+                },
+              ]}
+            />
           </div>
           <button className="icon-btn" title="新建行" onClick={() => addRow()}>
             <Plus size={16} />
@@ -168,7 +209,20 @@ export default function DbPane({ id }: { id: number }) {
         onAddField={() => setAddingField(true)}
       />
       <div className="db-body">
-        {isBoard ? (
+        {isCalendar ? (
+          <CalendarView
+            fields={db.fields}
+            rows={rows}
+            dateFieldId={view?.config?.dateField ?? null}
+            onPatch={patch}
+            onAddRow={addRow}
+            onPickDateField={async (fid) => {
+              if (!view) return;
+              await api.viewUpdate(view.id, undefined, { ...(view.config ?? {}), dateField: fid });
+              await load();
+            }}
+          />
+        ) : isBoard ? (
           <BoardView
             fields={visibleFields}
             rows={sortedRows}

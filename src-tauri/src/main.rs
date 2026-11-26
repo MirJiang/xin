@@ -9,6 +9,7 @@ mod db;
 mod mcp;
 mod md;
 mod search;
+mod sync;
 
 use std::sync::Mutex;
 

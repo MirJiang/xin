@@ -14,6 +14,8 @@ mod db;
 mod md;
 #[path = "../src/search.rs"]
 mod search;
+#[path = "../src/sync.rs"]
+mod sync;
 
 use ai::Msg;
 use core::AiSettings;

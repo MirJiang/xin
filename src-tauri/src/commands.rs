@@ -125,6 +125,43 @@ pub fn favorites_list(ctx: Ctx) -> Result<Vec<crate::core::TrashItem>, String> {
     lock(&ctx)?.favorites()
 }
 
+// ---------- sync (P3) ----------
+
+#[tauri::command]
+pub fn sync_status(ctx: Ctx) -> Result<crate::sync::SyncStatus, String> {
+    lock(&ctx)?.sync_status()
+}
+
+#[tauri::command]
+pub fn sync_init(ctx: Ctx) -> Result<crate::sync::SyncStatus, String> {
+    lock(&ctx)?.sync_init()
+}
+
+#[tauri::command]
+pub fn sync_set_remote(ctx: Ctx, url: String) -> Result<crate::sync::SyncStatus, String> {
+    lock(&ctx)?.sync_set_remote(&url)
+}
+
+#[tauri::command]
+pub fn sync_commit(ctx: Ctx, message: String) -> Result<crate::sync::SyncStatus, String> {
+    lock(&ctx)?.sync_commit(&message)
+}
+
+#[tauri::command]
+pub fn sync_pull(ctx: Ctx) -> Result<crate::sync::SyncStatus, String> {
+    lock(&ctx)?.sync_pull()
+}
+
+#[tauri::command]
+pub fn sync_push(ctx: Ctx) -> Result<crate::sync::SyncStatus, String> {
+    lock(&ctx)?.sync_push()
+}
+
+#[tauri::command]
+pub fn view_create(ctx: Ctx, db_id: i64, name: String, ty: String) -> Result<crate::db::View, String> {
+    lock(&ctx)?.view_create(db_id, &name, &ty)
+}
+
 #[tauri::command]
 pub fn page_load(ctx: Ctx, id: i64) -> Result<Value, String> {
     let (row, blocks, md_text) = lock(&ctx)?.page_load(id)?;
@@ -296,6 +333,8 @@ pub fn all() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         page_load, page_save, page_export_md,
         page_purge, page_set_icon, page_set_favorite, db_set_favorite,
         trash_list, trash_restore, trash_purge, favorites_list,
+        sync_status, sync_init, sync_set_remote, sync_commit, sync_pull, sync_push,
+        view_create,
         search_query, search_reindex,
         db_list, db_create, db_rename, db_delete, db_load,
         field_create, field_update, field_delete, view_update,

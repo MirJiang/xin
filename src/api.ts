@@ -72,8 +72,8 @@ export interface DbView {
   id: number;
   database_id: number;
   name: string;
-  type: "grid" | "board";
-  config: { groupBy?: number };
+  type: "grid" | "board" | "calendar";
+  config: { groupBy?: number; dateField?: number };
   sort: number;
 }
 export interface Database {
@@ -93,6 +93,18 @@ export interface DbRow {
   sort: number;
   created: number;
   mtime: number;
+}
+
+export interface SyncStatus {
+  initialized: boolean;
+  branch: string;
+  remote: string | null;
+  dirty: number;
+  ahead: number;
+  behind: number;
+  last_commit: string | null;
+  last_time: string | null;
+  error: string | null;
 }
 
 /** In Tauri use IPC; in a plain browser (web dev / CDP tests) use the --bridge HTTP server. */
@@ -197,4 +209,14 @@ export const api = {
   trashPurge: (kind: "page" | "database", id: number) =>
     call<void>("trash_purge", { kind, id }),
   favoritesList: () => call<TrashItem[]>("favorites_list"),
+
+  // views + sync (P3)
+  viewCreate: (dbId: number, name: string, ty: "grid" | "board" | "calendar") =>
+    call<DbView>("view_create", { dbId, name, ty }),
+  syncStatus: () => call<SyncStatus>("sync_status"),
+  syncInit: () => call<SyncStatus>("sync_init"),
+  syncSetRemote: (url: string) => call<SyncStatus>("sync_set_remote", { url }),
+  syncCommit: (message: string) => call<SyncStatus>("sync_commit", { message }),
+  syncPull: () => call<SyncStatus>("sync_pull"),
+  syncPush: () => call<SyncStatus>("sync_push"),
 };

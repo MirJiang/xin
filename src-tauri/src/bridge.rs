@@ -81,6 +81,17 @@ fn dispatch(
             Ok(Value::Null)
         }
         "favorites_list" => Ok(json!(c.favorites()?)),
+        "view_create" => Ok(json!(c.view_create(
+            gi(args, "dbId").ok_or("dbId required")?,
+            gs(args, "name").ok_or("name required")?,
+            gs(args, "ty").ok_or("ty required")?
+        )?)),
+        "sync_status" => Ok(json!(c.sync_status()?)),
+        "sync_init" => Ok(json!(c.sync_init()?)),
+        "sync_set_remote" => Ok(json!(c.sync_set_remote(gs(args, "url").ok_or("url required")?)?)),
+        "sync_commit" => Ok(json!(c.sync_commit(gs(args, "message").unwrap_or("xin: sync"))?)),
+        "sync_pull" => Ok(json!(c.sync_pull()?)),
+        "sync_push" => Ok(json!(c.sync_push()?)),
         "page_load" => {
             let (row, blocks, md) = c.page_load(gi(args, "id").ok_or("id required")?)?;
             Ok(json!({ "page": row, "blocks": blocks, "markdown": md }))
