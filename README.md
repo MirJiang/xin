@@ -12,7 +12,7 @@ Tauri 2（Rust + 系统 WebView2）+ React/TypeScript/Vite + BlockNote 块编辑
 pnpm install
 pnpm tauri dev        # 开发窗口
 pnpm build            # 前端产物 dist/
-cd src-tauri; cargo build --release   # 单文件 exe（读 ../dist）
+cd src-tauri; cargo build --release --features tauri/custom-protocol   # 单文件 exe（内嵌 dist）
 ```
 
 ## 结构

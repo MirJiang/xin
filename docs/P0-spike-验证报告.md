@@ -33,14 +33,18 @@
 
 | 构建 | 进程数 | Working Set 合计 | Private Bytes 合计 | 壳自身 WS |
 |---|---|---|---|---|
-| dev（debug） | 7 | 487.4 MB | 211.4 MB | 31.8 MB |
-| **release** | 7 | **408.4 MB** | **166.0 MB** | 26.5 MB |
+| dev（debug，vite 供前端） | 7 | 487.4 MB | 211.4 MB | 31.8 MB |
+| **release（custom-protocol，内嵌前端，应用已加载）** | 7 | **451.3 MB** | **192.3 MB** | 31.3 MB |
 
-release 进程明细：shell 26.5 / webview2 主 127.5 / crashpad 23.5 / gpu 102.8 / utility 42.0+23.1 / renderer 63.0（MB WS）。
-**release 单 exe 3.01 MB**（lto + opt-level=s + strip）。
+release 进程明细：shell 31.3 / webview2 主 135.0 / crashpad 17.7 / gpu 108.6 / utility 43.8+23.8 / renderer 91.1（MB WS）。
+**release 单 exe 10.11 MB**（lto + opt-level=s + strip + 内嵌 dist 前端）。
+
+> **数据更正（2026-11-26 同日）**：首版 release 采样（408.4/166.0 MB、exe 3.01 MB）无效——裸 `cargo build --release` 不启用
+> `tauri/custom-protocol` feature，tauri-macros 视其为 dev 仍走 devUrl，而当时 vite 已停，窗口实为 ERR_CONNECTION_REFUSED
+> 错误页。正确构建为 `cargo build --release --features tauri/custom-protocol`（或 `pnpm tauri build`）。上表为应用真实加载后复测。
 
 口径说明（诚实记录）：
-- 对比 Electron 系（Obsidian/Notion/VS Code 空闲常见 private 300–600 MB、WS 500 MB–1 GB），本项目 **private 166 MB 显著更低**；WS 408 MB 含 Chromium GPU/共享页，与 Electron 同量级偏低。
+- 对比 Electron 系（Obsidian/Notion/VS Code 空闲常见 private 300–600 MB、WS 500 MB–1 GB），本项目 **private 192 MB 显著更低**；WS 451 MB 含 Chromium GPU/共享页，与 Electron 同量级偏低。
 - "更轻"的下限是 Chromium 内核基线（gpu+renderer+utility ≈ 330 MB WS），WebView2 与 Electron 同引擎家族，此部分无法靠换壳消除；Rust 壳本身仅 ~26 MB、分发单文件 3 MB，无 Electron 的 Node 主进程与打包体积。
 - 复测脚本：[scripts/measure-ram.ps1](../scripts/measure-ram.ps1)。
 
@@ -64,7 +68,8 @@ release 进程明细：shell 26.5 / webview2 主 127.5 / crashpad 23.5 / gpu 102
 ```pwsh
 pnpm install          # 前端依赖（pnpm-workspace.yaml 放行 esbuild 构建脚本）
 pnpm tauri dev        # 开发窗口（vite 5173 + cargo run）
-cargo build --release # src-tauri 下；产物 target/release/xin.exe（读 ../dist）
+cd src-tauri
+cargo build --release --features tauri/custom-protocol   # 单文件 exe（内嵌 ../dist；裸 --release 会走 devUrl！）
 pnpm build            # tsc + vite，产出 dist/（release 壳的前端资源）
 .\scripts\measure-ram.ps1   # 空闲 RAM 采样
 ```
