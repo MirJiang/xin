@@ -2156,3 +2156,64 @@ button.primary.small {
   background: #fff;
   color: var(--accent);
 }
+
+/* ===== P4-6: tree drag & multi-select ===== */
+.row.picked {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.row.drop-on {
+  box-shadow: inset 0 0 0 2px var(--accent);
+  background: var(--accent-soft);
+}
+.row-cb {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+.side-bulk {
+  margin: 4px 6px 6px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  gap: 5px;
+  position: relative;
+}
+.side-bulk .small {
+  padding: 2px 8px;
+  font-size: 11.5px;
+}
+.bulk-menu {
+  position: absolute;
+  top: 100%;
+  left: 8px;
+  z-index: 30;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow: var(--shadow);
+  padding: 4px;
+  min-width: 140px;
+  display: flex;
+  flex-direction: column;
+}
+.bulk-menu button {
+  text-align: left;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--ink);
+}
+.bulk-menu button:hover {
+  background: var(--bg);
+}
+.tree-root-drop {
+  min-height: 24px;
+  border-radius: 8px;
+}
+.tree-root-drop.drop-on {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.sec-actions button.on {
+  color: var(--accent);
+  background: var(--accent-soft);
+}

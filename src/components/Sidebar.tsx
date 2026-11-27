@@ -1,19 +1,20 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
 import {
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   FilePlus2,
   FileText,
   Folder,
+  FolderOpen,
   FolderPlus,
   Pencil,
   Search,
+  Settings,
   Star,
   Table2,
   Trash2,
-  Settings,
-  FolderOpen,
 } from "lucide-react";
 import { api } from "../api";
 import type { Folder as F, Page } from "../api";
@@ -48,6 +49,10 @@ export default function Sidebar({
   const [renameName, setRenameName] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [personal, setPersonal] = useState(true);
+  const [multi, setMulti] = useState(false);
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [dropTarget, setDropTarget] = useState<number | "root" | null>(null);
+  const [bulkMenu, setBulkMenu] = useState(false);
 
   const refresh = async () => {
     const [folders, pages, dbs, favorites] = await Promise.all([
@@ -114,13 +119,77 @@ export default function Sidebar({
     setRenameName(name);
   };
 
+  const movePages = async (ids: number[], folderId: number | null) => {
+    for (const id of ids) {
+      try {
+        await api.pageMove(id, folderId);
+      } catch (e) {
+        setErr(String(e));
+      }
+    }
+    setPicked(new Set());
+    await refresh();
+  };
+
+  const bulkDelete = async () => {
+    const ids = [...picked];
+    if (!ids.length) return;
+    if (!window.confirm(`删除选中的 ${ids.length} 个页面？（移到回收站，可还原）`)) return;
+    for (const id of ids) await api.pageDelete(id);
+    setPicked(new Set());
+    if (sel != null && ids.includes(sel)) set({ sel: null });
+    await refresh();
+  };
+
+  const onRowDragStart = (e: React.DragEvent, kind: "page" | "folder", id: number) => {
+    e.dataTransfer.setData("text/xin-node", kind + ":" + id);
+    e.dataTransfer.effectAllowed = "move";
+  };
+
+  const onRowDrop = async (e: React.DragEvent, targetFolder: number | null) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDropTarget(null);
+    const raw = e.dataTransfer.getData("text/xin-node");
+    if (!raw) return;
+    const [kind, idStr] = raw.split(":");
+    const id = Number(idStr);
+    try {
+      if (kind === "page") {
+        await api.pageMove(id, targetFolder);
+      } else {
+        if (targetFolder === id) return;
+        await api.folderMove(id, targetFolder);
+      }
+      set({ expanded: { ...expanded, ...(targetFolder != null ? { [targetFolder]: true } : {}) } });
+      await refresh();
+    } catch (ex) {
+      setErr(String(ex));
+    }
+  };
+
   const pageRow = (p: Page, depth: number) => (
     <div
       key={"p" + p.id}
-      className={"row page" + (sel === p.id && view === "editor" ? " active" : "")}
+      className={
+        "row page" +
+        (sel === p.id && view === "editor" ? " active" : "") +
+        (picked.has(p.id) ? " picked" : "")
+      }
       style={{ paddingLeft: 10 + depth * 14 }}
-      onClick={() => onOpen(p.id)}
+      draggable={!multi}
+      onDragStart={(e) => onRowDragStart(e, "page", p.id)}
+      onClick={() => (multi ? togglePick(p.id) : onOpen(p.id))}
     >
+      {multi && (
+        <input
+          type="checkbox"
+          className="cb row-cb"
+          checked={picked.has(p.id)}
+          onClick={(e) => e.stopPropagation()}
+          onChange={() => togglePick(p.id)}
+        />
+      )}
       {p.icon ? <span className="row-emoji">{p.icon}</span> : <FileText size={15} className="row-ico" />}
       {renaming?.kind === "page" && renaming.id === p.id ? (
         <input
@@ -177,13 +246,33 @@ export default function Sidebar({
       </div>
     );
 
+  const togglePick = (id: number) =>
+    setPicked((s) => {
+      const n = new Set(s);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+
   const folderNode = (f: F, depth: number): ReactNode => {
     const open = !!expanded[f.id];
     const kids = folders.filter((x) => x.parent_id === f.id);
     const kidPages = pages.filter((p) => p.folder_id === f.id);
     return (
       <div key={"f" + f.id}>
-        <div className="row folder" style={{ paddingLeft: 6 + depth * 14 }}>
+        <div
+          className={"row folder" + (dropTarget === f.id ? " drop-on" : "")}
+          style={{ paddingLeft: 6 + depth * 14 }}
+          draggable={!multi}
+          onDragStart={(e) => onRowDragStart(e, "folder", f.id)}
+          onDragOver={(e) => {
+            if (!e.dataTransfer.types.includes("text/xin-node")) return;
+            e.preventDefault();
+            setDropTarget(f.id);
+          }}
+          onDragLeave={() => setDropTarget((t) => (t === f.id ? null : t))}
+          onDrop={(e) => onRowDrop(e, f.id)}
+        >
           <button className="chev" onClick={() => toggle(f.id)}>
             {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           </button>
@@ -332,6 +421,16 @@ export default function Sidebar({
             <span>个人</span>
           </button>
           <span className="sec-actions">
+            <button
+              title={multi ? "退出多选" : "多选页面"}
+              className={multi ? "on" : ""}
+              onClick={() => {
+                setMulti((m) => !m);
+                setPicked(new Set());
+              }}
+            >
+              <CheckSquare size={13} />
+            </button>
             <button title="在此新建页面" onClick={() => startNewPage(null)}>
               <FilePlus2 size={13} />
             </button>
@@ -347,8 +446,45 @@ export default function Sidebar({
             </button>
           </span>
         </div>
+        {multi && (
+          <div className="bulk-bar side-bulk">
+            <span>已选 {picked.size}</span>
+            <button
+              className="small"
+              disabled={picked.size === 0}
+              onClick={() => setBulkMenu((v) => !v)}
+            >
+              移动到…
+            </button>
+            <button className="small danger" disabled={picked.size === 0} onClick={bulkDelete}>
+              删除
+            </button>
+            {bulkMenu && (
+              <div className="bulk-menu">
+                <button onClick={() => { setBulkMenu(false); movePages([...picked], null); }}>
+                  根目录
+                </button>
+                {folders.map((f) => (
+                  <button key={f.id} onClick={() => { setBulkMenu(false); movePages([...picked], f.id); }}>
+                    {f.name}
+                  </button>
+                ))}
+                {folders.length === 0 && <span className="muted small">还没有文件夹</span>}
+              </div>
+            )}
+          </div>
+        )}
         {personal && (
-          <div>
+          <div
+            className={"tree-root-drop" + (dropTarget === "root" ? " drop-on" : "")}
+            onDragOver={(e) => {
+              if (!e.dataTransfer.types.includes("text/xin-node")) return;
+              e.preventDefault();
+              setDropTarget("root");
+            }}
+            onDragLeave={() => setDropTarget((t) => (t === "root" ? null : t))}
+            onDrop={(e) => onRowDrop(e, null)}
+          >
             {folders.filter((f) => f.parent_id === null).map((f) => folderNode(f, 0))}
             {rootPages.map((p) => pageRow(p, 0))}
             {dbs.map((d) => (
