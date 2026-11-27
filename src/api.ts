@@ -206,6 +206,8 @@ export const api = {
   aiChat: (streamId: string, messages: Msg[]) =>
     call<string>("ai_chat", { streamId, messages }),
   aiTask: (task: string, pageId: number) => call<string>("ai_task", { task, pageId }),
+  aiCancel: (streamId: string) => call<void>("ai_cancel", { streamId }),
+  aiModels: () => call<string[]>("ai_models"),
 
   // database domain (P2)
   dbList: () => call<Database[]>("db_list"),

@@ -51,8 +51,9 @@ async fn openai_sse_stream() {
     let mut got = String::new();
     let full = ai::chat_stream(
         &cfg,
+        "test-stream",
         &[Msg { role: "user".into(), content: "hi".into() }],
-        |d| got.push_str(&d),
+        |d: String| got.push_str(&d),
     )
     .await
     .unwrap();
@@ -71,7 +72,7 @@ async fn ollama_ndjson_stream() {
         api_key: String::new(),
         ollama_url: url,
     };
-    let full = ai::chat_stream(&cfg, &[Msg { role: "user".into(), content: "hi".into() }], |_| {})
+    let full = ai::chat_stream(&cfg, "test-stream-2", &[Msg { role: "user".into(), content: "hi".into() }], |_| {})
         .await
         .unwrap();
     assert_eq!(full, "本地模型");

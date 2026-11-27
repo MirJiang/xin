@@ -438,12 +438,34 @@ pub async fn ai_chat(app: tauri::AppHandle, ctx: Ctx<'_>, stream_id: String, mes
     let cfg = lock(&ctx)?.cfg.ai.clone();
     let app2 = app.clone();
     let sid = stream_id.clone();
-    let text = ai::chat_stream(&cfg, &messages, move |delta| {
+    // keep the context small: the newest turns matter for continuity
+    let trimmed: Vec<Msg> = {
+        let mut m = messages;
+        let keep = 12;
+        if m.len() > keep {
+            m.split_off(m.len() - keep)
+        } else {
+            m
+        }
+    };
+    let text = ai::chat_stream(&cfg, &stream_id, &trimmed, move |delta| {
         let _ = app2.emit("ai-delta", json!({ "id": sid, "delta": delta }));
     })
     .await?;
     let _ = app.emit("ai-done", json!({ "id": stream_id, "text": text }));
     Ok(text)
+}
+
+#[tauri::command]
+pub fn ai_cancel(stream_id: String) -> Result<(), String> {
+    ai::cancel(&stream_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ai_models(ctx: Ctx<'_>) -> Result<Vec<String>, String> {
+    let cfg = lock(&ctx)?.cfg.ai.clone();
+    ai::list_models(&cfg).await
 }
 
 #[tauri::command]
@@ -476,6 +498,6 @@ pub fn all() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         row_list, row_create, row_update, row_patch, row_move, row_delete, rows_reorder,
         rows_delete, rows_patch,
         settings_get, settings_set, ai_settings_get, ai_settings_set,
-        ai_chat, ai_task
+        ai_chat, ai_cancel, ai_models, ai_task
     ]
 }

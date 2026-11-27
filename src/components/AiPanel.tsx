@@ -14,6 +14,8 @@ export default function AiPanel() {
   >([]);
   const bottom = useRef<HTMLDivElement>(null);
   const streamBuf = useRef("");
+  const lastStream = useRef<string | null>(null);
+  const cancelled = useRef(false);
 
   // restore the persisted session for the current page (spec §5 chat_session/chat_message)
   useEffect(() => {
@@ -82,21 +84,30 @@ export default function AiPanel() {
     const q = input.trim();
     if (!q || streaming) return;
     setInput("");
-    const history = [...useApp.getState().chat, { role: "user", content: q }];
-    set({ chat: history, streaming: true });
+    // 多轮上下文裁剪：只带最近 12 条，避免越聊越贵/越慢
+    const all = [...useApp.getState().chat, { role: "user", content: q }];
+    const history = all.slice(-12);
+    set({ chat: all, streaming: true });
     streamBuf.current = "";
     push({ role: "assistant", content: "" });
     if (sessionId != null) await api.chatAppend(sessionId, "user", q);
     const id = crypto.randomUUID();
+    lastStream.current = id;
     try {
       await api.aiChat(id, history);
       const answer = useApp.getState().chat[useApp.getState().chat.length - 1]?.content ?? "";
-      if (sessionId != null && answer) await api.chatAppend(sessionId, "assistant", answer);
+      if (sessionId != null && answer && !cancelled.current) await api.chatAppend(sessionId, "assistant", answer);
     } catch (e) {
       const cur = [...useApp.getState().chat];
-      cur[cur.length - 1] = { role: "assistant", content: `出错：${e}` };
+      cur[cur.length - 1] = { role: "assistant", content: cancelled.current ? "（已停止）" : `出错：${e}` };
       set({ chat: cur, streaming: false });
     }
+  };
+
+  const stop = async () => {
+    cancelled.current = true;
+    set({ streaming: false });
+    if (lastStream.current) await api.aiCancel(lastStream.current).catch(() => {});
   };
 
   const task = async (kind: "summarize" | "organize" | "continue", label: string) => {
@@ -193,15 +204,21 @@ export default function AiPanel() {
       </div>
       <div className="ai-input">
         <input
-          placeholder={streaming ? "回答中…" : "输入消息，Enter 发送"}
+          placeholder={streaming ? "回答中…（可点停止）" : "输入消息，Enter 发送"}
           value={input}
           disabled={streaming}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && send()}
         />
-        <button className="send" disabled={streaming || !input.trim()} onClick={send}>
-          <ArrowUp size={15} />
-        </button>
+        {streaming ? (
+          <button className="send stop" title="停止生成" onClick={stop}>
+            ■
+          </button>
+        ) : (
+          <button className="send" disabled={!input.trim()} onClick={send}>
+            <ArrowUp size={15} />
+          </button>
+        )}
       </div>
     </aside>
   );

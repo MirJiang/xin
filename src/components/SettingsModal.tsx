@@ -11,6 +11,7 @@ export default function SettingsModal({ onWorkspace }: { onWorkspace: () => void
   const [cfg, setCfg] = useState<Config | null>(config);
   const [wsPath, setWsPath] = useState(config?.workspace ?? wsDefault);
   const [msg, setMsg] = useState("");
+  const [models, setModels] = useState<string[]>([]);
 
   useEffect(() => {
     setCfg(config);
@@ -67,8 +68,39 @@ export default function SettingsModal({ onWorkspace }: { onWorkspace: () => void
           </label>
           <label className="field">
             <span>模型</span>
-            <input value={ai.model} onChange={(e) => patchAi({ model: e.target.value })} />
+            <div className="field-row">
+              <input value={ai.model} onChange={(e) => patchAi({ model: e.target.value })} />
+              <button
+                onClick={async () => {
+                  try {
+                    const list = await api.aiModels();
+                    setModels(list);
+                    setMsg(`拉取到 ${list.length} 个模型`);
+                  } catch (e) {
+                    setMsg(String(e));
+                  }
+                }}
+              >
+                拉取模型
+              </button>
+            </div>
           </label>
+          {models.length > 0 && (
+            <label className="field">
+              <span>可用模型（点选填入）</span>
+              <div className="model-chips">
+                {models.slice(0, 24).map((m) => (
+                  <button
+                    key={m}
+                    className={"tb-chip" + (m === ai.model ? " on" : "")}
+                    onClick={() => patchAi({ model: m })}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            </label>
+          )}
           {ai.provider === "openai" ? (
             <>
               <label className="field">

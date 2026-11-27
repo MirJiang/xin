@@ -253,6 +253,11 @@ fn dispatch(
             }
             Ok(Value::Null)
         }
+        "ai_models" => Ok(json!(rt.block_on(crate::ai::list_models(&c.cfg.ai.clone()))?)),
+        "ai_cancel" => {
+            crate::ai::cancel(gs(args, "streamId").ok_or("streamId required")?);
+            Ok(Value::Null)
+        }
         "ai_settings_get" => Ok(json!(c.cfg.ai)),
         "ai_settings_set" => {
             c.cfg.ai = serde_json::from_value(g(args, "ai").cloned().ok_or("ai required")?).map_err(|e| e.to_string())?;
@@ -263,10 +268,15 @@ fn dispatch(
             let cfg = c.cfg.ai.clone();
             let sid = gs(args, "streamId").ok_or("streamId required")?.to_string();
             let messages: Vec<Msg> = serde_json::from_value(g(args, "messages").cloned().ok_or("messages required")?).map_err(|e| e.to_string())?;
+            let mut trimmed = messages;
+            if trimmed.len() > 12 {
+                trimmed.split_off(trimmed.len() - 12);
+            }
             drop(c);
             let bus2 = bus.clone();
             let sid2 = sid.clone();
-            let text = rt.block_on(ai::chat_stream(&cfg, &messages, move |delta| {
+            let sid_for_call = sid2.clone();
+            let text = rt.block_on(ai::chat_stream(&cfg, &sid_for_call, &trimmed, move |delta| {
                 broadcast(&bus2, "ai-delta", json!({ "id": sid2, "delta": delta }));
             }))?;
             broadcast(bus, "ai-done", json!({ "id": sid, "text": text }));

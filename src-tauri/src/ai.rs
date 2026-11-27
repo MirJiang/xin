@@ -3,6 +3,26 @@
 use crate::core::AiSettings;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+
+/// Streams the frontend asked to cancel (per stream id).
+fn cancelled() -> &'static Mutex<HashSet<String>> {
+    static C: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub fn cancel(stream_id: &str) {
+    cancelled().lock().map(|mut s| s.insert(stream_id.to_string())).ok();
+}
+
+fn is_cancelled(stream_id: &str) -> bool {
+    cancelled().lock().map(|s| s.contains(stream_id)).unwrap_or(false)
+}
+
+fn clear_cancel(stream_id: &str) {
+    cancelled().lock().map(|mut s| s.remove(stream_id)).ok();
+}
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Msg {
@@ -31,6 +51,7 @@ async fn call(
     cfg: &AiSettings,
     messages: &[Msg],
     stream: bool,
+    stream_id: Option<&str>,
     mut on_delta: impl FnMut(String),
 ) -> Result<String, String> {
     let (url, _extra, is_ollama) = endpoint(cfg);
@@ -59,6 +80,12 @@ async fn call(
     let mut buf = String::new();
     let mut bytes = resp.bytes_stream();
     while let Some(chunk) = bytes.next().await {
+        if let Some(id) = stream_id {
+            if is_cancelled(id) {
+                clear_cancel(id);
+                break;
+            }
+        }
         let chunk = chunk.map_err(|e| e.to_string())?;
         buf.push_str(&String::from_utf8_lossy(&chunk));
         while let Some(pos) = buf.find('\n') {
@@ -97,14 +124,59 @@ async fn call(
 
 pub async fn chat_stream(
     cfg: &AiSettings,
+    stream_id: &str,
     messages: &[Msg],
     on_delta: impl FnMut(String),
 ) -> Result<String, String> {
-    call(cfg, messages, true, on_delta).await
+    clear_cancel(stream_id);
+    call(cfg, messages, true, Some(stream_id), on_delta).await
 }
 
 pub async fn chat_once(cfg: &AiSettings, messages: &[Msg]) -> Result<String, String> {
-    call(cfg, messages, false, |_| {}).await
+    call(cfg, messages, false, None, |_| {}).await
+}
+
+/// Lists models the configured provider exposes (OpenAI `/models`, Ollama `/api/tags`).
+pub async fn list_models(cfg: &AiSettings) -> Result<Vec<String>, String> {
+    let client = reqwest::Client::new();
+    let (url, is_ollama) = if cfg.provider == "ollama" {
+        (format!("{}/api/tags", cfg.ollama_url.trim_end_matches('/')), true)
+    } else {
+        (format!("{}/models", cfg.base_url.trim_end_matches('/')), false)
+    };
+    let mut req = client.get(&url);
+    if !is_ollama && !cfg.api_key.is_empty() {
+        req = req.bearer_auth(&cfg.api_key);
+    }
+    let resp = req.send().await.map_err(|e| format!("request failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("provider HTTP {}", resp.status()));
+    }
+    let v: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let arr = if is_ollama {
+        v["models"].clone()
+    } else {
+        v["data"].clone()
+    };
+    let mut out: Vec<String> = arr
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|m| {
+                    m["id"]
+                        .as_str()
+                        .or_else(|| m["name"].as_str())
+                        .map(|s| s.trim_end_matches(":latest").to_string())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out.dedup();
+    if out.is_empty() {
+        return Err("provider returned no models".into());
+    }
+    Ok(out)
 }
 
 pub fn task_messages(task: &str, page_md: &str) -> Vec<Msg> {

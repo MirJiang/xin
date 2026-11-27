@@ -2398,3 +2398,21 @@ button.primary.small {
 .search-toggle input {
   accent-color: var(--accent);
 }
+
+/* ===== P4-10: AI stop + model list ===== */
+.ai-input .send.stop {
+  background: #dc2626;
+  font-size: 11px;
+}
+.model-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.model-chips .tb-chip {
+  font-size: 11.5px;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
