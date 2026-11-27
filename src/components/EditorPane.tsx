@@ -8,7 +8,7 @@ import { useApp } from "../store";
 import PageExtras from "./PageExtras";
 
 export default function EditorPane({ id }: { id: number }) {
-  const { set, saveState } = useApp();
+  const { set, saveState, highlight } = useApp();
   const qc = useQueryClient();
   const { data } = useQuery({ queryKey: ["page", id], queryFn: () => api.pageLoad(id) });
   const editor = useCreateBlockNote({
@@ -51,6 +51,52 @@ export default function EditorPane({ id }: { id: number }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor]);
 
+  const [flashId, setFlashId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!highlight || highlight.pageId !== id || !data) return;
+    const term = highlight.term.toLowerCase();
+    const hit = (data.blocks as { id?: string; content?: unknown }[]).find((b) => {
+      const text = Array.isArray(b.content)
+        ? b.content.map((c) => (c as { text?: string }).text ?? "").join("")
+        : "";
+      return text.toLowerCase().includes(term);
+    });
+    if (!hit?.id) return;
+    const blockId = hit.id;
+
+    // 1) caret into the matched block (BlockNote keeps this and scrolls there)
+    const t0 = window.setTimeout(() => {
+      try {
+        editor.setTextCursorPosition(blockId, "start");
+        editor.focus();
+      } catch {
+        /* block may be re-created by the load effect */
+      }
+    }, 240);
+
+    // 2) highlight via an injected id-scoped rule: the editor replaces block nodes while
+    //    loading, so a classList.add on one node would be lost — a CSS rule is not.
+    setFlashId(blockId);
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      tries += 1;
+      const el = document.querySelector(`[data-id="${blockId}"]`);
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (tries >= 5) {
+        window.clearInterval(timer);
+        setFlashId(null);
+        set({ highlight: null });
+      }
+    }, 260);
+    return () => {
+      window.clearTimeout(t0);
+      window.clearInterval(timer);
+      setFlashId(null);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [highlight?.pageId, highlight?.term, data, id]);
+
   const scheduleSave = () => {
     window.clearTimeout(timer.current);
     set({ saveState: "saving" });
@@ -84,6 +130,9 @@ export default function EditorPane({ id }: { id: number }) {
         </button>
       </div>
       <PageExtras page={data.page} blocks={data.blocks} onRefresh={refreshPage} />
+      {flashId && (
+        <style>{`[data-id="${flashId}"]{background:#fef9c3 !important;transition:background .3s}`}</style>
+      )}
       <div className="editor-scroll">
         <BlockNoteView
           editor={editor}

@@ -25,6 +25,8 @@ interface AppState {
   config: Config | null;
   saveState: "idle" | "saving" | "saved";
   lastTask: string | null;
+  /** Opened from search: scroll to / flash this term once the page is rendered. */
+  highlight: { pageId: number; term: string } | null;
   insertMd: ((md: string, mode: "append" | "replace") => void) | null;
   set: (p: Partial<AppState>) => void;
   toggle: (id: number) => void;
@@ -51,6 +53,7 @@ export const useApp = create<AppState>((set) => ({  ws: null,
   config: null,
   saveState: "idle",
   lastTask: null,
+  highlight: null,
   insertMd: null,
   set: (p) => set(p),
   toggle: (id) =>

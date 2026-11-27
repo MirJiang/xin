@@ -76,8 +76,13 @@ function Shell() {
   }, []);
 
   const openPage = useCallback(
-    async (id: number) => {
-      set({ sel: id, selDb: null, view: "editor" });
+    async (id: number, highlight?: string) => {
+      set({
+        sel: id,
+        selDb: null,
+        view: "editor",
+        highlight: highlight ? { pageId: id, term: highlight } : null,
+      });
       qc.invalidateQueries({ queryKey: ["page", id] });
     },
     [set],

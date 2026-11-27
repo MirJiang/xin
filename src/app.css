@@ -2356,3 +2356,45 @@ button.primary.small {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* ===== P4-9: search history / scope ===== */
+.search-history {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+.hist-chip {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.hist-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.hist-clear {
+  color: #b6bcc8;
+  display: inline-flex;
+  align-items: center;
+}
+.hist-clear:hover {
+  color: #dc2626;
+}
+.search-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+.search-toggle input {
+  accent-color: var(--accent);
+}
