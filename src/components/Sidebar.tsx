@@ -46,6 +46,7 @@ export default function Sidebar({
   const [draftName, setDraftName] = useState("");
   const [renaming, setRenaming] = useState<{ kind: "folder" | "page"; id: number } | null>(null);
   const [renameName, setRenameName] = useState("");
+  const [err, setErr] = useState<string | null>(null);
   const [personal, setPersonal] = useState(true);
 
   const refresh = async () => {
@@ -71,14 +72,20 @@ export default function Sidebar({
       setDraft(null);
       return;
     }
-    if (draft.kind === "folder") await api.folderCreate(draft.parent, draftName.trim());
-    else {
-      const p = await api.pageCreate(draft.parent, draftName.trim());
-      onOpen(p.id);
+    try {
+      if (draft.kind === "folder") await api.folderCreate(draft.parent, draftName.trim());
+      else {
+        const p = await api.pageCreate(draft.parent, draftName.trim());
+        onOpen(p.id);
+      }
+      setDraft(null);
+      setDraftName("");
+      await refresh();
+    } catch (e) {
+      // never fail silently: keep the draft open and show why
+      setErr(String(e));
+      await refresh();
     }
-    setDraft(null);
-    setDraftName("");
-    refresh();
   };
 
   const commitRename = async () => {
@@ -284,6 +291,11 @@ export default function Sidebar({
       </button>
 
       <div className="side-scroll">
+        {err && (
+          <div className="side-err" title={err} onClick={() => setErr(null)}>
+            {err.slice(0, 90)}
+          </div>
+        )}
         {/* favorites */}
         {favorites.length > 0 && (
           <>

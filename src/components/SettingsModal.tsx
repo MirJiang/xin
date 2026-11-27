@@ -4,6 +4,7 @@ import { api } from "../api";
 import type { Config } from "../api";
 import { useApp } from "../store";
 import SyncPanel from "./SyncPanel";
+import McpPanel from "./McpPanel";
 
 export default function SettingsModal({ onWorkspace }: { onWorkspace: () => void }) {
   const { config, wsDefault, wsMissing, set } = useApp();
@@ -90,6 +91,9 @@ export default function SettingsModal({ onWorkspace }: { onWorkspace: () => void
             <button className="primary" onClick={save}>
               保存 AI 设置
             </button>
+          </div>
+          <div className="modal-section">
+            <McpPanel />
           </div>
           <div className="modal-section">
             <SyncPanel />

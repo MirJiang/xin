@@ -1751,3 +1751,211 @@ button.primary.small {
   flex: 1 1 auto;
   min-height: 0;
 }
+
+/* ===== MCP permissions / approval ===== */
+.modal {
+  max-height: calc(100vh - 80px);
+  display: flex;
+  flex-direction: column;
+}
+.modal-body {
+  overflow-y: auto;
+  min-height: 0;
+}
+.mcp-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mcp-enable {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  margin-left: auto;
+}
+.mcp-enable input {
+  accent-color: var(--accent);
+}
+.mcp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mcp-row select {
+  font-size: 12.5px;
+}
+.mcp-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 6px;
+}
+.mcp-tool {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.mcp-tool:hover {
+  background: var(--bg);
+}
+.mcp-tool.off {
+  opacity: 0.5;
+}
+.mcp-tool input {
+  accent-color: var(--accent);
+}
+.mcp-tool-name {
+  min-width: 76px;
+}
+.mcp-kind {
+  font-size: 10.5px;
+  border-radius: 5px;
+  padding: 1px 6px;
+  background: #eef2ff;
+  color: #4338ca;
+}
+.mcp-kind.write {
+  background: #fff7ed;
+  color: #c2410c;
+}
+.mcp-tool-id {
+  margin-left: auto;
+  font-size: 11px;
+  color: #9aa1ad;
+}
+.mcp-queue {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.mcp-queue-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 650;
+  font-size: 12.5px;
+}
+.mcp-queue-head .small {
+  margin-left: auto;
+}
+.mcp-pending {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 7px 9px;
+  font-size: 12px;
+}
+.mcp-pending.approved {
+  opacity: 0.6;
+}
+.mcp-pending.rejected {
+  opacity: 0.5;
+}
+.mcp-pending-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.mcp-status {
+  margin-left: auto;
+  font-size: 11px;
+  border-radius: 999px;
+  padding: 1px 8px;
+  background: var(--bg);
+  color: var(--ink-soft);
+}
+.mcp-status.pending {
+  background: #fef3c7;
+  color: #92400e;
+}
+.mcp-status.approved {
+  background: #ecfdf5;
+  color: #047857;
+}
+.mcp-status.rejected {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+.mcp-payload {
+  margin: 5px 0 0;
+  background: var(--bg);
+  border-radius: 7px;
+  padding: 6px 8px;
+  font-size: 11px;
+  max-height: 120px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.mcp-pending-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+.mcp-pending-actions .small {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.mcp-pending-actions .ok {
+  color: #047857;
+  border-color: #a7f3d0;
+}
+.mcp-pending-actions .danger {
+  color: #b91c1c;
+  border-color: #fecaca;
+}
+
+/* ===== AI chat history ===== */
+.ai-history {
+  border-bottom: 1px solid var(--line);
+  max-height: 200px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ai-history-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  text-align: left;
+}
+.ai-history-item:hover {
+  background: var(--bg);
+}
+.ai-history-item.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.ai-history-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-err {
+  margin: 2px 4px 6px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 11.5px;
+  line-height: 1.4;
+  cursor: pointer;
+}

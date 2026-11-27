@@ -16,7 +16,7 @@ fs.mkdirSync(path.join(WS, "pages"), { recursive: true });
 fs.mkdirSync(path.join(WS, ".app"), { recursive: true });
 
 const cfgPath = path.join(process.env.APPDATA, "xin", "config.json");
-const saved = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, "utf8") : null;
+const saved = require("./cfg-guard.cjs").safeSaveCfg().raw;
 const restore = () => {
   try {
     if (saved !== null) fs.writeFileSync(cfgPath, saved);

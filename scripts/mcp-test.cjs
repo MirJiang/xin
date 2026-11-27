@@ -50,7 +50,7 @@ const assert = (cond, msg) => {
 
 (async () => {
   const cfgPath = path.join(process.env.APPDATA, "xin", "config.json");
-  const savedCfg = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, "utf8") : null;
+  const savedCfg = require("./cfg-guard.cjs").safeSaveCfg().raw;
   const restore = () => {
     try {
       if (savedCfg !== null) fs.writeFileSync(cfgPath, savedCfg);

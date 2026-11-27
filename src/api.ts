@@ -37,9 +37,24 @@ export interface AiSettings {
   api_key: string;
   ollama_url: string;
 }
+export interface McpSettings {
+  enabled: boolean;
+  policy: "read" | "rw" | "all" | string;
+  tools: Record<string, boolean>;
+  approval: boolean;
+}
+export interface McpPending {
+  id: number;
+  tool: string;
+  args: unknown;
+  created: number;
+  status: "pending" | "approved" | "rejected" | string;
+  result: string | null;
+}
 export interface Config {
   workspace: string | null;
   ai: AiSettings;
+  mcp: McpSettings;
 }
 export interface Msg {
   role: string;
@@ -226,4 +241,21 @@ export const api = {
   syncCommit: (message: string) => call<SyncStatus>("sync_commit", { message }),
   syncPull: () => call<SyncStatus>("sync_pull"),
   syncPush: () => call<SyncStatus>("sync_push"),
+
+  // MCP permissions / approval
+  mcpPendingList: () => call<McpPending[]>("mcp_pending_list"),
+  mcpApprove: (id: number) => call<unknown>("mcp_pending_approve", { id }),
+  mcpReject: (id: number) => call<void>("mcp_pending_reject", { id }),
+
+  // AI chat history
+  chatSessionOpen: (pageId: number | null) =>
+    call<{ id: number; title: string; messages: Msg[] }>("chat_session_open", { pageId }),
+  chatAppend: (sessionId: number, role: string, content: string) =>
+    call<void>("chat_append", { sessionId, role, content }),
+  chatSessionGet: (id: number) =>
+    call<{ id: number; title: string; page_id: number | null; messages: Msg[] }>("chat_session_get", { id }),
+  chatSessions: () =>
+    call<{ id: number; page_id: number | null; title: string; mtime: number }[]>("chat_sessions"),
+  chatNewSession: (pageId: number | null) => call<number>("chat_new_session", { pageId }),
+  chatClear: (sessionId: number) => call<void>("chat_clear", { sessionId }),
 };

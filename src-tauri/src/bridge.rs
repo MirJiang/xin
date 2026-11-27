@@ -86,6 +86,37 @@ fn dispatch(
             gs(args, "name").ok_or("name required")?,
             gs(args, "ty").ok_or("ty required")?
         )?)),
+        "mcp_pending_list" => Ok(json!(c.mcp_pending_list()?)),
+        "chat_session_open" => Ok(c.chat_session_open(gi(args, "pageId"))?),
+        "chat_session_get" => Ok(c.chat_session_get(gi(args, "id").ok_or("id required")?)?),
+        "chat_append" => {
+            c.chat_append(
+                gi(args, "sessionId").ok_or("sessionId required")?,
+                gs(args, "role").ok_or("role required")?,
+                gs(args, "content").ok_or("content required")?,
+            )?;
+            Ok(Value::Null)
+        }
+        "chat_sessions" => Ok(json!(c.chat_sessions()?)),
+        "chat_new_session" => Ok(json!(c.chat_new_session(gi(args, "pageId"))?)),
+        "chat_clear" => {
+            c.chat_clear(gi(args, "sessionId").ok_or("sessionId required")?)?;
+            Ok(Value::Null)
+        }
+        "mcp_pending_reject" => {
+            c.mcp_pending_finish(gi(args, "id").ok_or("id required")?, "rejected", None)?;
+            Ok(Value::Null)
+        }
+        "mcp_pending_approve" => {
+            let id = gi(args, "id").ok_or("id required")?;
+            let (tool, targs, status) = c.mcp_pending_get(id)?;
+            if status != "pending" {
+                return Err(format!("该操作已处理（状态 {status}）"));
+            }
+            let out = crate::mcp::run_tool_approved(&c, &tool, &targs)?;
+            c.mcp_pending_finish(id, "approved", Some(&out.to_string()))?;
+            Ok(out)
+        }
         "sync_status" => Ok(json!(c.sync_status()?)),
         "sync_init" => Ok(json!(c.sync_init()?)),
         "sync_set_remote" => Ok(json!(c.sync_set_remote(gs(args, "url").ok_or("url required")?)?)),

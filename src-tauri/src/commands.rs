@@ -162,6 +162,63 @@ pub fn view_create(ctx: Ctx, db_id: i64, name: String, ty: String) -> Result<cra
     lock(&ctx)?.view_create(db_id, &name, &ty)
 }
 
+// ---------- AI chat history ----------
+
+#[tauri::command]
+pub fn chat_session_open(ctx: Ctx, page_id: Option<i64>) -> Result<Value, String> {
+    lock(&ctx)?.chat_session_open(page_id)
+}
+
+#[tauri::command]
+pub fn chat_append(ctx: Ctx, session_id: i64, role: String, content: String) -> Result<(), String> {
+    lock(&ctx)?.chat_append(session_id, &role, &content)
+}
+
+#[tauri::command]
+pub fn chat_session_get(ctx: Ctx, id: i64) -> Result<Value, String> {
+    lock(&ctx)?.chat_session_get(id)
+}
+
+#[tauri::command]
+pub fn chat_sessions(ctx: Ctx) -> Result<Vec<Value>, String> {
+    lock(&ctx)?.chat_sessions()
+}
+
+#[tauri::command]
+pub fn chat_new_session(ctx: Ctx, page_id: Option<i64>) -> Result<i64, String> {
+    lock(&ctx)?.chat_new_session(page_id)
+}
+
+#[tauri::command]
+pub fn chat_clear(ctx: Ctx, session_id: i64) -> Result<(), String> {
+    lock(&ctx)?.chat_clear(session_id)
+}
+
+// ---------- MCP permissions / approval queue ----------
+
+#[tauri::command]
+pub fn mcp_pending_list(ctx: Ctx) -> Result<Vec<Value>, String> {
+    lock(&ctx)?.mcp_pending_list()
+}
+
+#[tauri::command]
+pub fn mcp_pending_reject(ctx: Ctx, id: i64) -> Result<(), String> {
+    lock(&ctx)?.mcp_pending_finish(id, "rejected", None)
+}
+
+/// Approve a queued MCP write: executes the same tool the agent asked for.
+#[tauri::command]
+pub fn mcp_pending_approve(ctx: Ctx, id: i64) -> Result<Value, String> {
+    let c = lock(&ctx)?;
+    let (tool, args, status) = c.mcp_pending_get(id)?;
+    if status != "pending" {
+        return Err(format!("该操作已处理（状态 {status}）"));
+    }
+    let out = crate::mcp::run_tool_approved(&c, &tool, &args)?;
+    c.mcp_pending_finish(id, "approved", Some(&serde_json::to_string(&out).unwrap_or_default()))?;
+    Ok(out)
+}
+
 #[tauri::command]
 pub fn page_load(ctx: Ctx, id: i64) -> Result<Value, String> {
     let (row, blocks, md_text) = lock(&ctx)?.page_load(id)?;
@@ -345,6 +402,8 @@ pub fn all() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         trash_list, trash_restore, trash_purge, favorites_list,
         sync_status, sync_init, sync_set_remote, sync_commit, sync_pull, sync_push,
         view_create,
+        mcp_pending_list, mcp_pending_reject, mcp_pending_approve,
+        chat_session_open, chat_session_get, chat_append, chat_sessions, chat_new_session, chat_clear,
         search_query, search_reindex,
         db_list, db_create, db_rename, db_delete, db_load,
         field_create, field_update, field_delete, field_move, view_update,

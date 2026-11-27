@@ -89,6 +89,16 @@ fn tools() -> Value {
                 },
                 "required": ["row_id"]
             }
+        },
+        {
+            "name": "mcp_permissions_get",
+            "description": "查询当前 MCP 权限设置（启用/级别/逐工具开关/审批）",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "list_pending",
+            "description": "列出等待人工审批的写入操作",
+            "inputSchema": { "type": "object", "properties": { "status": { "type": "string" } } }
         }
     ])
 }
@@ -111,6 +121,12 @@ fn resolve_task_fields(core: &Core, db_id: i64, fields: &Value) -> Result<Value,
     Ok(Value::Object(out))
 }
 
+/// Executes a tool that a human already approved (bypasses policy/approval gates on purpose,
+/// because the queue entry itself was authorized by the same settings that queued it).
+pub fn run_tool_approved(core: &Core, name: &str, args: &Value) -> Result<Value, String> {
+    dispatch(core, name, args)
+}
+
 fn call_tool(core: &Core, name: &str, args: &Value) -> Result<Value, String> {
     if core.ws.is_none() {
         if let Some(err) = &core.load_error {
@@ -123,6 +139,21 @@ fn call_tool(core: &Core, name: &str, args: &Value) -> Result<Value, String> {
         }
         return Err("no workspace open — set one in the app first".into());
     }
+    // permission gate: coarse policy + per-tool overrides
+    core.check_mcp_permission(name)?;
+    // approval gate: write/destructive operations can be queued for a human
+    if core.mcp_approval_on() && Core::tool_kind(name) != "read" && name != "list_pending" {
+        let id = core.mcp_queue(name, args)?;
+        return Ok(json!({
+            "queued": true,
+            "pending_id": id,
+            "message": format!("写入操作「{name}」已进入待审批队列（#{id}），需在 Xin 设置 → MCP 权限 中批准后才会生效"),
+        }));
+    }
+    dispatch(core, name, args)
+}
+
+fn dispatch(core: &Core, name: &str, args: &Value) -> Result<Value, String> {
     match name {
         "list_pages" => {
             let mut pages = core.page_list()?;
@@ -202,6 +233,14 @@ fn call_tool(core: &Core, name: &str, args: &Value) -> Result<Value, String> {
             let fields = args.get("fields").ok_or("fields required")?;
             let patch = resolve_task_fields(core, db_id, fields)?;
             Ok(json!(core.row_patch(row_id, patch)?))
+        }
+        "mcp_permissions_get" => Ok(json!(core.cfg.mcp)),
+        "list_pending" => {
+            let mut items = core.mcp_pending_list()?;
+            if let Some(st) = args.get("status").and_then(|v| v.as_str()) {
+                items.retain(|i| i["status"].as_str() == Some(st));
+            }
+            Ok(json!(items))
         }
         _ => Err(format!("unknown tool: {name}")),
     }

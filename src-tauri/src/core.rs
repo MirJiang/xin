@@ -29,11 +29,37 @@ impl Default for AiSettings {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct McpSettings {
+    /// Master switch for the MCP server.
+    pub enabled: bool,
+    /// "read" | "rw" | "all" — coarse capability level.
+    pub policy: String,
+    /// Per-tool overrides: tool name -> allowed. Missing = follow `policy`.
+    pub tools: std::collections::BTreeMap<String, bool>,
+    /// Queue writes for human approval instead of applying them immediately.
+    pub approval: bool,
+}
+
+impl Default for McpSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            policy: "rw".into(),
+            tools: Default::default(),
+            approval: false,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Config {
     pub workspace: Option<String>,
     #[serde(default)]
     pub ai: AiSettings,
+    #[serde(default)]
+    pub mcp: McpSettings,
 }
 
 #[derive(Serialize, Clone)]
@@ -189,6 +215,28 @@ impl Core {
         add_column_if_missing(&db, "page", "deleted_at", "INTEGER")?;
         // database-domain tables (and their own migrations) must exist before we touch db_meta
         crate::db::ensure_schema(&db)?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS mcp_pending(
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               tool TEXT NOT NULL,
+               args TEXT NOT NULL,
+               created INTEGER NOT NULL,
+               status TEXT NOT NULL DEFAULT 'pending',
+               result TEXT);
+             CREATE TABLE IF NOT EXISTS chat_session(
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               page_id INTEGER,
+               title TEXT NOT NULL DEFAULT '新会话',
+               created INTEGER NOT NULL,
+               mtime INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS chat_message(
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               session_id INTEGER NOT NULL,
+               role TEXT NOT NULL,
+               content TEXT NOT NULL,
+               created INTEGER NOT NULL);",
+        )
+        .map_err(|e| e.to_string())?;
         let search = SearchIndex::open(&path.join(".app").join("search-index"))?;
         crate::db::ensure_default_task_db(&db)?;
         self.db = Some(db);
@@ -654,6 +702,256 @@ impl Core {
 
     pub fn db_set_favorite(&self, id: i64, favorite: bool) -> Result<(), String> {
         crate::db::set_favorite(self.db()?, id, favorite)
+    }
+
+    // ---------- MCP permissions / approval queue ----------
+
+    /// Coarse capability of a tool: "read" | "write" | "destructive".
+    pub fn tool_kind(name: &str) -> &'static str {
+        match name {
+            "list_pages" | "read_page" | "search" | "db_list" | "list_tasks" | "list_pending"
+            | "chat_history" | "mcp_permissions_get" => "read",
+            "trash_purge" | "page_purge" | "row_delete" | "db_delete" | "field_delete" => "destructive",
+            _ => "write",
+        }
+    }
+
+    /// Enforces `mcp` settings for a tool call; returns a human-readable reason when denied.
+    pub fn check_mcp_permission(&self, name: &str) -> Result<(), String> {
+        let m = &self.cfg.mcp;
+        if !m.enabled {
+            return Err("MCP 已禁用（设置 → MCP 权限 → 启用）".into());
+        }
+        if let Some(allowed) = m.tools.get(name).copied() {
+            return if allowed {
+                // an explicit per-tool allow overrides the coarse policy
+                Ok(())
+            } else {
+                Err(format!("工具 {name} 已被单独禁用（设置 → MCP 权限）"))
+            };
+        }
+        let kind = Self::tool_kind(name);
+        let ok = match m.policy.as_str() {
+            "read" => kind == "read",
+            "rw" => kind == "read" || kind == "write",
+            "all" => true,
+            other => return Err(format!("未知的 MCP 权限级别: {other}")),
+        };
+        if !ok {
+            return Err(format!(
+                "当前 MCP 权限为「{}」，不允许 {} 类工具 {name}（设置 → MCP 权限可放宽）",
+                match m.policy.as_str() {
+                    "read" => "只读",
+                    "rw" => "读写",
+                    _ => "全部",
+                },
+                match kind {
+                    "read" => "只读",
+                    _ => "写入",
+                }
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn mcp_approval_on(&self) -> bool {
+        self.cfg.mcp.approval
+    }
+
+    pub fn mcp_queue(&self, tool: &str, args: &Value) -> Result<i64, String> {
+        let db = self.db()?;
+        db.execute(
+            "INSERT INTO mcp_pending(tool,args,created,status) VALUES(?1,?2,?3,'pending')",
+            rusqlite::params![tool, args.to_string(), now()],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(db.last_insert_rowid())
+    }
+
+    pub fn mcp_pending_list(&self) -> Result<Vec<Value>, String> {
+        let db = self.db()?;
+        let mut st = db
+            .prepare("SELECT id,tool,args,created,status,result FROM mcp_pending ORDER BY id DESC LIMIT 200")
+            .map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map([], |r| {
+                let args: String = r.get(2)?;
+                let result: Option<String> = r.get(5)?;
+                Ok(serde_json::json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "tool": r.get::<_, String>(1)?,
+                    "args": serde_json::from_str::<Value>(&args).unwrap_or(Value::Null),
+                    "created": r.get::<_, i64>(3)?,
+                    "status": r.get::<_, String>(4)?,
+                    "result": result,
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn mcp_pending_get(&self, id: i64) -> Result<(String, Value, String), String> {
+        let db = self.db()?;
+        db.query_row(
+            "SELECT tool,args,status FROM mcp_pending WHERE id=?1",
+            [id],
+            |r| {
+                let tool: String = r.get(0)?;
+                let args: String = r.get(1)?;
+                let status: String = r.get(2)?;
+                Ok((tool, serde_json::from_str::<Value>(&args).unwrap_or(Value::Null), status))
+            },
+        )
+        .map_err(|e| format!("pending {id} not found: {e}"))
+    }
+
+    pub fn mcp_pending_finish(&self, id: i64, status: &str, result: Option<&str>) -> Result<(), String> {
+        let db = self.db()?;
+        db.execute(
+            "UPDATE mcp_pending SET status=?1, result=?2 WHERE id=?3",
+            rusqlite::params![status, result, id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    // ---------- AI chat history (spec §5 chat_session / chat_message) ----------
+
+    /// Most recent session for a page (or the global one when `page_id` is null), if any.
+    pub fn chat_session_open(&self, page_id: Option<i64>) -> Result<Value, String> {
+        let db = self.db()?;
+        let found: Option<(i64, String, i64)> = if let Some(pid) = page_id {
+            db.query_row(
+                "SELECT id,title,mtime FROM chat_session WHERE page_id=?1 ORDER BY mtime DESC LIMIT 1",
+                [pid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok()
+        } else {
+            db.query_row(
+                "SELECT id,title,mtime FROM chat_session WHERE page_id IS NULL ORDER BY mtime DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok()
+        };
+        let (id, title) = match found {
+            Some((id, title, _)) => (id, title),
+            None => {
+                let t = now();
+                let title = match page_id {
+                    Some(_) => "页面会话".to_string(),
+                    None => "新会话".to_string(),
+                };
+                db.execute(
+                    "INSERT INTO chat_session(page_id,title,created,mtime) VALUES(?1,?2,?3,?3)",
+                    rusqlite::params![page_id, title, t],
+                )
+                .map_err(|e| e.to_string())?;
+                (db.last_insert_rowid(), title)
+            }
+        };
+        Ok(serde_json::json!({ "id": id, "title": title, "messages": self.chat_messages(id)? }))
+    }
+
+    pub fn chat_session_get(&self, id: i64) -> Result<Value, String> {
+        let db = self.db()?;
+        let (title, page_id) = db
+            .query_row("SELECT title,page_id FROM chat_session WHERE id=?1", [id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
+            })
+            .map_err(|e| format!("session {id} not found: {e}"))?;
+        Ok(serde_json::json!({
+            "id": id,
+            "title": title,
+            "page_id": page_id,
+            "messages": self.chat_messages(id)?,
+        }))
+    }
+
+    pub fn chat_messages(&self, session_id: i64) -> Result<Vec<Value>, String> {
+        let db = self.db()?;
+        let mut st = db
+            .prepare("SELECT role,content,created FROM chat_message WHERE session_id=?1 ORDER BY id")
+            .map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map([session_id], |r| {
+                Ok(serde_json::json!({
+                    "role": r.get::<_, String>(0)?,
+                    "content": r.get::<_, String>(1)?,
+                    "created": r.get::<_, i64>(2)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn chat_append(&self, session_id: i64, role: &str, content: &str) -> Result<(), String> {
+        let db = self.db()?;
+        let t = now();
+        db.execute(
+            "INSERT INTO chat_message(session_id,role,content,created) VALUES(?1,?2,?3,?4)",
+            rusqlite::params![session_id, role, content, t],
+        )
+        .map_err(|e| e.to_string())?;
+        // first user message becomes the session title (AppFlowy-style)
+        if role == "user" {
+            let has_title: bool = db
+                .query_row(
+                    "SELECT COUNT(1) FROM chat_message WHERE session_id=?1 AND role='user'",
+                    [session_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                == 1;
+            if has_title {
+                let title: String = content.chars().take(24).collect();
+                db.execute(
+                    "UPDATE chat_session SET title=?1 WHERE id=?2",
+                    rusqlite::params![title, session_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        db.execute("UPDATE chat_session SET mtime=?1 WHERE id=?2", rusqlite::params![t, session_id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn chat_sessions(&self) -> Result<Vec<Value>, String> {
+        let db = self.db()?;
+        let mut st = db
+            .prepare("SELECT id,page_id,title,mtime FROM chat_session ORDER BY mtime DESC LIMIT 50")
+            .map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "page_id": r.get::<_, Option<i64>>(1)?,
+                    "title": r.get::<_, String>(2)?,
+                    "mtime": r.get::<_, i64>(3)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn chat_new_session(&self, page_id: Option<i64>) -> Result<i64, String> {
+        let db = self.db()?;
+        let t = now();
+        db.execute(
+            "INSERT INTO chat_session(page_id,title,created,mtime) VALUES(?1,'新会话',?2,?2)",
+            rusqlite::params![page_id, t],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(db.last_insert_rowid())
+    }
+
+    pub fn chat_clear(&self, session_id: i64) -> Result<(), String> {
+        let db = self.db()?;
+        db.execute("DELETE FROM chat_message WHERE session_id=?1", [session_id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     // ---------- sync (git) ----------
