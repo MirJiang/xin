@@ -2,16 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BlockNoteView } from "@blocknote/mantine";
 import { useCreateBlockNote } from "@blocknote/react";
+import { zh } from "@blocknote/core/locales";
 import { Copy, Check } from "lucide-react";
 import { api } from "../api";
+import { useThemeState } from "../theme";
 import { useApp } from "../store";
 import PageExtras from "./PageExtras";
 
 export default function EditorPane({ id }: { id: number }) {
   const { set, saveState, highlight } = useApp();
+  const { theme } = useThemeState();
   const qc = useQueryClient();
   const { data } = useQuery({ queryKey: ["page", id], queryFn: () => api.pageLoad(id) });
   const editor = useCreateBlockNote({
+    // 块编辑器的提示文案跟着界面走中文，别让 "type '/' for commands" 这种英文露出来
+    dictionary: zh,
     // pasted / dragged images go into <ws>/attachments and render through the bridge or asset://
     uploadFile: async (file: File) => {
       const { uploadAttachment, attachmentUrl } = await import("../attach");
@@ -131,12 +136,12 @@ export default function EditorPane({ id }: { id: number }) {
       </div>
       <PageExtras page={data.page} blocks={data.blocks} onRefresh={refreshPage} />
       {flashId && (
-        <style>{`[data-id="${flashId}"]{background:#fef9c3 !important;transition:background .3s}`}</style>
+        <style>{`[data-id="${flashId}"]{background:var(--hl) !important;transition:background .3s}`}</style>
       )}
       <div className="editor-scroll">
         <BlockNoteView
           editor={editor}
-          theme="light"
+          theme={theme}
           onChange={() => {
             if (!suppress.current && loaded.current) scheduleSave();
           }}

@@ -3,6 +3,7 @@ import { ArrowUp, FileDown, FileUp, History, Plus, Sparkles, X } from "lucide-re
 import { api, onAiEvent } from "../api";
 import type { Msg } from "../api";
 import { useApp } from "../store";
+import { confirmDialog } from "../confirm";
 
 export default function AiPanel() {
   const { chat, streaming, sel, insertMd, lastTask, set } = useApp();
@@ -131,7 +132,7 @@ export default function AiPanel() {
 
   const clearSession = async () => {
     if (sessionId == null) return;
-    if (!window.confirm("清空当前会话的历史记录？")) return;
+    if (!(await confirmDialog("清空当前会话的历史记录？"))) return;
     await api.chatClear(sessionId);
     set({ chat: [] });
   };

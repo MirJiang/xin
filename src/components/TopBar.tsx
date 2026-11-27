@@ -5,6 +5,7 @@ import type { Page } from "../api";
 import { useApp } from "../store";
 import Dropdown from "./Dropdown";
 import EmojiPicker from "./EmojiPicker";
+import { confirmDialog, promptDialog } from "../confirm";
 
 /** Top bar: breadcrumb (workspace / folder chain / page) + page actions, AppFlowy-style. */
 export default function TopBar({ onRefresh }: { onRefresh: () => void }) {
@@ -36,13 +37,13 @@ export default function TopBar({ onRefresh }: { onRefresh: () => void }) {
 
   const rename = async () => {
     if (page) {
-      const next = window.prompt("重命名页面", page.title);
+      const next = await promptDialog("重命名页面", page.title);
       if (next && next.trim()) {
         await api.pageRename(page.id, next.trim());
         onRefresh();
       }
     } else if (db) {
-      const next = window.prompt("重命名数据库", db.name);
+      const next = await promptDialog("重命名数据库", db.name);
       if (next && next.trim()) await api.dbRename(db.id, next.trim());
       onRefresh();
     }
@@ -55,11 +56,11 @@ export default function TopBar({ onRefresh }: { onRefresh: () => void }) {
 
   const remove = async () => {
     if (page) {
-      if (!window.confirm(`把「${page.title}」移到回收站？`)) return;
+      if (!(await confirmDialog(`把「${page.title}」移到回收站？`))) return;
       await api.pageDelete(page.id);
       set({ sel: null });
     } else if (db) {
-      if (!window.confirm(`把「${db.name}」移到回收站？`)) return;
+      if (!(await confirmDialog(`把「${db.name}」移到回收站？`))) return;
       await api.dbDelete(db.id);
       set({ selDb: null });
     }
@@ -107,7 +108,12 @@ export default function TopBar({ onRefresh }: { onRefresh: () => void }) {
             {title}
           </span>
         )}
-        {!page && !db && title && <span className="crumb-part crumb-cur">{title}</span>}
+        {!page && !db && title && (
+          <span className="crumb-part crumb-cur">
+            <ChevronRight size={13} className="crumb-sep" />
+            {title}
+          </span>
+        )}
       </div>
 
       <div className="topbar-actions">

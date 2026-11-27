@@ -8,6 +8,7 @@ import BoardView from "./BoardView";
 import CalendarView from "./CalendarView";
 import DbToolbar, { type FilterSpec, type SortSpec } from "./DbToolbar";
 import Dropdown from "./Dropdown";
+import { alertDialog, confirmDialog, promptDialog } from "../confirm";
 
 function matchFilter(v: unknown, op: string, value?: string): boolean {
   const s = Array.isArray(v) ? v.join(",") : v == null ? "" : String(v);
@@ -145,7 +146,7 @@ export default function DbPane({ id }: { id: number }) {
   };
 
   const deleteField = async (fieldId: number) => {
-    if (!window.confirm("删除该字段？此列数据将不再显示。")) return;
+    if (!(await confirmDialog("删除该字段？此列数据将不再显示。"))) return;
     await api.fieldDelete(fieldId);
     await load();
   };
@@ -176,7 +177,7 @@ export default function DbPane({ id }: { id: number }) {
   const bulkDelete = async () => {
     const ids = [...selected];
     if (ids.length === 0) return;
-    if (!window.confirm(`删除选中的 ${ids.length} 行？`)) return;
+    if (!(await confirmDialog(`删除选中的 ${ids.length} 行？`))) return;
     await api.rowsDelete(ids);
     setSelected(new Set());
     await load();
@@ -185,13 +186,13 @@ export default function DbPane({ id }: { id: number }) {
   const bulkSet = async () => {
     const ids = [...selected];
     if (ids.length === 0) return;
-    const fieldName = window.prompt(
+    const fieldName = await promptDialog(
       `把选中 ${ids.length} 行的哪个字段设为？\n可用字段：${db?.fields.map((f) => f.name).join(" / ")}`,
       db?.fields[0]?.name ?? "",
     );
     const f = db?.fields.find((x) => x.name === fieldName?.trim());
     if (!f) return;
-    let value: unknown = window.prompt(`「${f.name}」的新值（单选字段填选项名/空值填 -）`, "") ?? "";
+    let value: unknown = (await promptDialog(`「${f.name}」的新值（单选字段填选项名/空值填 -）`, "")) ?? "";
     if (value === "-" || value === "") value = null;
     else if (f.type === "checkbox") value = value === "true" || value === "1";
     else if (f.type === "number") value = Number(value);
@@ -211,7 +212,7 @@ export default function DbPane({ id }: { id: number }) {
   };
 
   const deleteDb = async () => {
-    if (!window.confirm(`把数据库「${db.name}」移到回收站？（可在回收站还原）`)) return;
+    if (!(await confirmDialog(`把数据库「${db.name}」移到回收站？（可在回收站还原）`))) return;
     await api.dbDelete(id);
     const s = useApp.getState();
     s.set({ selDb: null, dbs: s.dbs.filter((x) => x.id !== id) });
@@ -339,16 +340,16 @@ export default function DbPane({ id }: { id: number }) {
           const f = db.fields.find((x) => x.id === fid);
           if (!f || f.type === ty) return;
           if (
-            !window.confirm(
+            !(await confirmDialog(
               `把字段「${f.name}」从 ${f.type} 转成 ${ty}？\n可转换的值会保留，不能转换的会清空（如文本转数字遇到非数字）。`,
-            )
+            ))
           )
             return;
           try {
             await api.fieldConvert(fid, ty as FieldType);
             await load();
           } catch (e) {
-            window.alert(String(e));
+            await alertDialog(String(e));
           }
         }}
         onRenameView={async (name) => {
@@ -358,13 +359,13 @@ export default function DbPane({ id }: { id: number }) {
         }}
         onDeleteView={async () => {
           if (!view) return;
-          if (!window.confirm(`删除视图「${view.name}」？`)) return;
+          if (!(await confirmDialog(`删除视图「${view.name}」？`))) return;
           try {
             await api.viewDelete(view.id);
             set({ selViewId: null });
             await load();
           } catch (e) {
-            window.alert(String(e));
+            await alertDialog(String(e));
           }
         }}
       />

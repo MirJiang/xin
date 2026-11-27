@@ -12,6 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { DbField, DbView } from "../api";
+import { promptDialog } from "../confirm";
 import { typeMeta } from "./GridView";
 
 export interface SortSpec {
@@ -143,8 +144,8 @@ export default function DbToolbar({
               </label>
               <button
                 className="tb-link"
-                onClick={() => {
-                  const next = window.prompt("字段名", f.name);
+                onClick={async () => {
+                  const next = await promptDialog("字段名", f.name);
                   if (next && next.trim()) onRenameField(f.id, next.trim());
                 }}
               >
@@ -154,8 +155,8 @@ export default function DbToolbar({
                 <button
                   className="tb-icon"
                   title="转换类型"
-                  onClick={() => {
-                    const ty = window.prompt(
+                  onClick={async () => {
+                    const ty = await promptDialog(
                       `把「${f.name}」转成什么类型？\n可选：text / number / select / multi_select / date / checkbox / url`,
                       f.type,
                     );
@@ -344,8 +345,8 @@ export default function DbToolbar({
         <div className="tb-pop">
           <button
             className="tb-row tb-choice"
-            onClick={() => {
-              const next = window.prompt("视图名", view?.name ?? "");
+            onClick={async () => {
+              const next = await promptDialog("视图名", view?.name ?? "");
               if (next && next.trim()) onRenameView(next.trim());
               setOpen(null);
             }}

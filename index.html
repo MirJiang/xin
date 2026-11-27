@@ -4,6 +4,22 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Xin</title>
+    <script>
+      // 首帧之前把主题贴到 <html>：深色下不会先闪一下白
+      (function () {
+        try {
+          var mode = localStorage.getItem("xin.theme") || "system";
+          var dark =
+            mode === "dark" ||
+            (mode !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          var root = document.documentElement;
+          root.dataset.theme = dark ? "dark" : "light";
+          root.style.colorScheme = dark ? "dark" : "light";
+        } catch (e) {
+          /* 读不到就交给主 bundle 兜底 */
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

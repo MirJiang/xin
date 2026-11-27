@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { RotateCcw, Trash2, FileText, Table2 } from "lucide-react";
 import { api } from "../api";
 import type { TrashItem } from "../api";
+import { confirmDialog } from "../confirm";
 
 function when(ts: number) {
   if (!ts) return "";
@@ -28,7 +29,7 @@ export default function TrashPane({ onChanged }: { onChanged: () => void }) {
   };
 
   const purge = async (it: TrashItem) => {
-    if (!window.confirm(`彻底删除「${it.title}」？不可恢复。`)) return;
+    if (!(await confirmDialog(`彻底删除「${it.title}」？不可恢复。`))) return;
     setBusy(true);
     await api.trashPurge(it.kind, it.id);
     await load();

@@ -3,6 +3,7 @@ import { ImagePlus, ListTree, MessageSquare, Send, Trash2, X } from "lucide-reac
 import { api } from "../api";
 import type { Page, PageComment } from "../api";
 import { useApp } from "../store";
+import { promptDialog } from "../confirm";
 
 interface Heading {
   id: string;
@@ -61,7 +62,7 @@ export default function PageExtras({
   };
 
   const setCover = async () => {
-    const url = window.prompt("封面图地址（https://… 或 data:，留空移除）", page.cover ?? "");
+    const url = await promptDialog("封面图地址（https://… 或 data:，留空移除）", page.cover ?? "");
     if (url === null) return;
     await api.pageSetCover(page.id, url.trim() || null);
     onRefresh();

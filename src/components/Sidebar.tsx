@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
+import { confirmDialog } from "../confirm";
 import {
   CheckSquare,
   ChevronDown,
@@ -7,7 +8,6 @@ import {
   FilePlus2,
   FileText,
   Folder,
-  FolderOpen,
   FolderPlus,
   Pencil,
   Search,
@@ -105,7 +105,7 @@ export default function Sidebar({
   };
 
   const del = async (kind: "folder" | "page", id: number, name: string) => {
-    if (!window.confirm(`删除「${name}」？${kind === "folder" ? "其下所有页面一并删除。" : "会移到回收站，可还原。"}`)) return;
+    if (!(await confirmDialog(`删除「${name}」？${kind === "folder" ? "其下所有页面一并删除。" : "会移到回收站，可还原。"}`))) return;
     if (kind === "folder") await api.folderDelete(id);
     else {
       await api.pageDelete(id);
@@ -134,7 +134,7 @@ export default function Sidebar({
   const bulkDelete = async () => {
     const ids = [...picked];
     if (!ids.length) return;
-    if (!window.confirm(`删除选中的 ${ids.length} 个页面？（移到回收站，可还原）`)) return;
+    if (!(await confirmDialog(`删除选中的 ${ids.length} 个页面？（移到回收站，可还原）`))) return;
     for (const id of ids) await api.pageDelete(id);
     setPicked(new Set());
     if (sel != null && ids.includes(sel)) set({ sel: null });
@@ -521,16 +521,6 @@ export default function Sidebar({
         <button className="foot-btn" onClick={onOpenSettings} title="设置">
           <Settings size={15} />
           <span>设置</span>
-        </button>
-        <span className="foot-sep" />
-        <button
-          className="foot-btn"
-          title="打开/切换工作区"
-          onClick={() => {
-            set({ settingsOpen: true });
-          }}
-        >
-          <FolderOpen size={15} />
         </button>
       </div>
     </aside>

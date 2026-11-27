@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Search } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { api } from "./api";
 import { useApp } from "./store";
 import Sidebar from "./components/Sidebar";
@@ -12,6 +12,7 @@ import AiPanel from "./components/AiPanel";
 import SettingsModal from "./components/SettingsModal";
 import DbPane from "./components/DbPane";
 import DueBanner from "./components/DueBanner";
+import { ConfirmHost } from "./confirm";
 import "@blocknote/mantine/style.css";
 import "@blocknote/core/fonts/inter.css";
 
@@ -20,6 +21,7 @@ const qc = new QueryClient({ defaultOptions: { queries: { retry: 1, staleTime: 5
 function Shell() {
   const { sel, selDb, selViewId, view, aiOpen, settingsOpen, query, set } = useApp();
   const searchRef = useRef<HTMLInputElement>(null);
+  const [searchFocus, setSearchFocus] = useState(false);
 
   const refresh = useCallback(async () => {
     const [folders, pages, dbs, favorites, config] = await Promise.all([
@@ -108,6 +110,24 @@ function Shell() {
     set({ results, view: "search" });
   };
 
+  const clearSearch = useCallback(() => {
+    set({ query: "" });
+    if (useApp.getState().view === "search") set({ view: "editor" });
+  }, [set]);
+
+  const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // 中文输入法确认候选词的 Enter 不算“搜索”，否则会拿半截拼音去搜
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      doSearch();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      if (query) clearSearch();
+      else searchRef.current?.blur();
+    }
+  };
+
   return (
     <div className="shell">
       <div className="body">
@@ -120,15 +140,38 @@ function Shell() {
         />
         <main className="main">
           <TopBar onRefresh={refresh} />
-          <div className="searchbar">
-            <Search size={14} />
+          <div
+            className={
+              "searchbar" +
+              (searchFocus ? " focus" : "") +
+              (view === "search" ? " active" : "")
+            }
+          >
+            <Search size={15} className="searchbar-ico" />
             <input
               ref={searchRef}
-              placeholder="搜索页面内容（Enter 搜索 · Ctrl+P 聚焦）"
+              placeholder="搜索页面内容"
               value={query}
+              aria-label="搜索页面内容"
+              spellCheck={false}
               onChange={(e) => set({ query: e.target.value })}
-              onKeyDown={(e) => e.key === "Enter" && doSearch()}
+              onFocus={() => setSearchFocus(true)}
+              onBlur={() => setSearchFocus(false)}
+              onKeyDown={onSearchKey}
             />
+            <span className="searchbar-slot">
+              {query.length > 0 && (
+                <button
+                  className="searchbar-clear"
+                  title="清除（Esc）"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={clearSearch}
+                >
+                  <X size={14} />
+                </button>
+              )}
+              <kbd className="searchbar-kbd">{query.trim() ? "Enter" : "Ctrl P"}</kbd>
+            </span>
           </div>
           <DueBanner onOpen={openDb} />
           <div className="content">
@@ -148,6 +191,7 @@ function Shell() {
         {aiOpen && <AiPanel />}
       </div>
       {settingsOpen && <SettingsModal onWorkspace={boot} />}
+      <ConfirmHost />
     </div>
   );
 }

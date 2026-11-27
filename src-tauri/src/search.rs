@@ -110,7 +110,7 @@ impl SearchIndex {
             Err(e) => return Err(format!("query parse: {e}")),
         };
         let top = searcher
-            .search(&parsed, &tantivy::collector::TopDocs::with_limit(limit.max(1)))
+            .search(&parsed, &tantivy::collector::TopDocs::with_limit(limit.max(1)).order_by_score())
             .map_err(|e| e.to_string())?;
         let mut hits = Vec::new();
         for (_score, addr) in top {

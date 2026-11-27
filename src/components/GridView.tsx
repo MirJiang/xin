@@ -285,7 +285,7 @@ export default function GridView({
                     style={{
                       width: h.getSize(),
                       ...(stickyLeft(h.column.id) != null
-                        ? { position: "sticky", left: stickyLeft(h.column.id)!, zIndex: 3, background: "#fff" }
+                        ? { position: "sticky", left: stickyLeft(h.column.id)!, zIndex: 3, background: "var(--panel)" }
                         : {}),
                     }}
                     className={
@@ -352,7 +352,7 @@ export default function GridView({
                   return (
                     <td
                       key={cell.id}
-                      style={sl != null ? { position: "sticky", left: sl, zIndex: 2, background: "#fff" } : undefined}
+                      style={sl != null ? { position: "sticky", left: sl, zIndex: 2, background: "var(--panel)" } : undefined}
                       className={sl != null ? "td-frozen" : undefined}
                     >
                       {flexRender(cell.column.columnDef.cell, cell.getContext())}

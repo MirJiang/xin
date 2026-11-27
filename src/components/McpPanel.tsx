@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Shield, ShieldAlert, ShieldCheck, X } from "lucide-react";
+import { Check, X } from "lucide-react";
 import { api } from "../api";
 import type { McpPending, McpSettings } from "../api";
 
@@ -16,6 +16,13 @@ const TOOLS: { name: string; kind: "read" | "write" | "destructive"; label: stri
 ];
 
 const POLICY_LABEL: Record<string, string> = { read: "只读", rw: "读写", all: "全部" };
+
+/** 能力级别做成页签：原来是个下拉框，选项说明藏在展开里，看不到当前含义 */
+const POLICY_TABS: { key: string; label: string; hint: string }[] = [
+  { key: "read", label: "只读", hint: "只开放查询类工具：列页面、读页面、搜索、列数据库、列任务。" },
+  { key: "rw", label: "读写", hint: "可以建 / 改页面和任务，不含删除类。" },
+  { key: "all", label: "全部", hint: "含删除类操作，agent 能清数据，用前想清楚。" },
+];
 
 /** MCP capability control + approval queue (spec §6 "写操作可留审批/diff"). */
 export default function McpPanel() {
@@ -63,68 +70,79 @@ export default function McpPanel() {
 
   if (!cfg) return <div className="muted small">加载中…</div>;
   const toolAllowed = (n: string) => cfg.tools[n] !== false;
+  const pendingCount = pending.filter((p) => p.status === "pending").length;
 
   return (
     <div className="mcp-panel">
-      <div className="sync-head">
-        {cfg.policy === "all" ? <ShieldAlert size={15} /> : cfg.policy === "read" ? <ShieldCheck size={15} /> : <Shield size={15} />}
-        <span>MCP 权限</span>
-        <label className="mcp-enable">
-          <input
-            type="checkbox"
-            checked={cfg.enabled}
-            onChange={(e) => save({ ...cfg, enabled: e.target.checked })}
-          />
-          启用
-        </label>
-      </div>
+      <section className="set-card">
+        <div className="set-card-head">
+          <span>开放范围</span>
+          <span className="set-card-hint">
+            {cfg.enabled ? `已启用 · ${POLICY_LABEL[cfg.policy] ?? cfg.policy}` : "已禁用"}
+          </span>
+        </div>
+        <div className="mcp-toolbar">
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={cfg.enabled}
+              onChange={(e) => save({ ...cfg, enabled: e.target.checked })}
+            />
+            启用 MCP
+          </label>
+          <div className="seg mcp-seg" role="tablist" aria-label="能力级别">
+            {POLICY_TABS.map((t) => (
+              <button
+                key={t.key}
+                role="tab"
+                aria-selected={cfg.policy === t.key}
+                className={"seg-btn" + (cfg.policy === t.key ? " on" : "")}
+                onClick={() => save({ ...cfg, policy: t.key })}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={cfg.approval}
+              onChange={(e) => save({ ...cfg, approval: e.target.checked })}
+            />
+            写入需审批
+          </label>
+        </div>
+        <p className="set-note">{POLICY_TABS.find((t) => t.key === cfg.policy)?.hint}</p>
+      </section>
 
-      <div className="mcp-row">
-        <span className="muted small">能力级别</span>
-        <select
-          value={cfg.policy}
-          onChange={(e) => save({ ...cfg, policy: e.target.value })}
-        >
-          <option value="read">只读（只能查询）</option>
-          <option value="rw">读写（可建/改，禁止删除类）</option>
-          <option value="all">全部（含删除类）</option>
-        </select>
-        <label className="mcp-enable">
-          <input
-            type="checkbox"
-            checked={cfg.approval}
-            onChange={(e) => save({ ...cfg, approval: e.target.checked })}
-          />
-          写入需审批
-        </label>
-      </div>
+      <section className="set-card">
+        <div className="set-card-head">
+          <span>逐工具开关</span>
+          <span className="set-card-hint">单项开关优先于上面的级别</span>
+        </div>
+        <div className="mcp-tools">
+          {TOOLS.map((t) => {
+            const allowed = toolAllowed(t.name);
+            return (
+              <label key={t.name} className={"mcp-tool" + (allowed ? "" : " off")}>
+                <input
+                  type="checkbox"
+                  checked={allowed}
+                  onChange={(e) => save({ ...cfg, tools: { ...cfg.tools, [t.name]: e.target.checked } })}
+                />
+                <span className="mcp-tool-name">{t.label}</span>
+                <span className={"mcp-kind " + t.kind}>{t.kind === "read" ? "读" : "写"}</span>
+                <code className="mcp-tool-id">{t.name}</code>
+              </label>
+            );
+          })}
+        </div>
+      </section>
 
-      <div className="mcp-tools">
-        {TOOLS.map((t) => {
-          const allowed = toolAllowed(t.name);
-          return (
-            <label key={t.name} className={"mcp-tool" + (allowed ? "" : " off")}>
-              <input
-                type="checkbox"
-                checked={allowed}
-                onChange={(e) => save({ ...cfg, tools: { ...cfg.tools, [t.name]: e.target.checked } })}
-              />
-              <span className="mcp-tool-name">{t.label}</span>
-              <span className={"mcp-kind " + t.kind}>{t.kind === "read" ? "读" : "写"}</span>
-              <code className="mcp-tool-id">{t.name}</code>
-            </label>
-          );
-        })}
-      </div>
-      <div className="muted small">
-        当前：{cfg.enabled ? "已启用" : "已禁用"} · {POLICY_LABEL[cfg.policy] ?? cfg.policy}
-        {cfg.approval ? " · 写入需人工审批" : ""}。逐工具开关优先于级别。
-      </div>
-
-      <div className="mcp-queue">
-        <div className="mcp-queue-head">
-          <span>待审批 {pending.filter((p) => p.status === "pending").length}</span>
-          <button className="small" onClick={load}>
+      <section className="set-card">
+        <div className="set-card-head">
+          <span>待审批 {pendingCount}</span>
+          <button className="btn-ghost" onClick={load}>
             刷新
           </button>
         </div>
@@ -151,9 +169,9 @@ export default function McpPanel() {
             )}
           </div>
         ))}
-      </div>
+      </section>
 
-      {msg && <div className={"sync-msg " + msg.kind}>{msg.text}</div>}
+      {msg && <div className={"set-msg " + msg.kind}>{msg.text}</div>}
     </div>
   );
 }
