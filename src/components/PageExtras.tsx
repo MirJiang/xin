@@ -61,10 +61,25 @@ export default function PageExtras({
   };
 
   const setCover = async () => {
-    const url = window.prompt("封面图地址（https://… 或留空移除）", page.cover ?? "");
+    const url = window.prompt("封面图地址（https://… 或 data:，留空移除）", page.cover ?? "");
     if (url === null) return;
     await api.pageSetCover(page.id, url.trim() || null);
     onRefresh();
+  };
+
+  const uploadCover = async () => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const { uploadAttachment } = await import("../attach");
+      const rel = await uploadAttachment(file);
+      await api.pageSetCover(page.id, rel);
+      onRefresh();
+    };
+    input.click();
   };
 
   const jumpTo = (id: string) => {
@@ -76,14 +91,33 @@ export default function PageExtras({
     }
   };
 
+  const [coverSrc, setCoverSrc] = useState<string>("");
+  useEffect(() => {
+    let alive = true;
+    if (!page.cover) {
+      setCoverSrc("");
+      return;
+    }
+    import("../attach").then(async ({ attachmentUrl }) => {
+      const u = await attachmentUrl(page.cover!);
+      if (alive) setCoverSrc(u);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [page.cover]);
+
   const unresolved = comments.filter((c) => !c.resolved).length;
 
   return (
     <div className="page-extras">
       {page.cover && (
-        <div className="page-cover" style={{ backgroundImage: `url("${page.cover}")` }}>
-          <button className="cover-btn" title="更换封面" onClick={setCover}>
+        <div className="page-cover" style={{ backgroundImage: `url("${coverSrc || page.cover}")` }}>
+          <button className="cover-btn" title="更换封面（URL）" onClick={setCover}>
             <ImagePlus size={13} />
+          </button>
+          <button className="cover-btn" title="上传本地图片作为封面" onClick={uploadCover}>
+            ⬆
           </button>
           <button
             className="cover-btn"
@@ -100,9 +134,14 @@ export default function PageExtras({
 
       <div className="page-tools">
         {!page.cover && (
-          <button className="tool-btn" onClick={setCover}>
-            <ImagePlus size={13} /> 封面
-          </button>
+          <>
+            <button className="tool-btn" onClick={setCover}>
+              <ImagePlus size={13} /> 封面
+            </button>
+            <button className="tool-btn" onClick={uploadCover} title="上传本地图片作封面">
+              ⬆ 上传封面
+            </button>
+          </>
         )}
         <button
           className={"tool-btn" + (tab === "toc" ? " on" : "")}

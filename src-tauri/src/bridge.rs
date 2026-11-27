@@ -111,6 +111,11 @@ fn dispatch(
             Ok(Value::Null)
         }
         "mcp_pending_list" => Ok(json!(c.mcp_pending_list()?)),
+        "attach_save" => Ok(json!(c.attach_save(
+            gs(args, "filename").unwrap_or("file"),
+            gs(args, "data").ok_or("data required")?
+        )?)),
+        "attach_path" => Ok(json!(c.attach_path(gs(args, "rel").ok_or("rel required")?)?)),
         "due_tasks" => Ok(json!(c.due_tasks()?)),
         "chat_session_open" => Ok(c.chat_session_open(gi(args, "pageId"))?),
         "chat_session_get" => Ok(c.chat_session_get(gi(args, "id").ok_or("id required")?)?),
@@ -278,6 +283,24 @@ fn dispatch(
     }
 }
 
+fn url_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
 const CORS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: POST, GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\n";
 
 fn handle(mut sock: TcpStream, core: Arc<Mutex<Core>>, rt: Arc<tokio::runtime::Runtime>, bus: Bus) {
@@ -308,6 +331,44 @@ fn handle(mut sock: TcpStream, core: Arc<Mutex<Core>>, rt: Arc<tokio::runtime::R
     }
     if method == "OPTIONS" {
         let _ = write!(sock, "HTTP/1.1 204 No Content\r\n{}Content-Length: 0\r\n\r\n", CORS);
+        return;
+    }
+    if path.starts_with("/file/") {
+        let rel = &path["/file/".len()..];
+        let rel = url_decode(rel);
+        match core.lock().unwrap().attach_read(&rel) {
+            Ok(bytes) => {
+                let mime = if rel.ends_with(".png") {
+                    "image/png"
+                } else if rel.ends_with(".jpg") || rel.ends_with(".jpeg") {
+                    "image/jpeg"
+                } else if rel.ends_with(".gif") {
+                    "image/gif"
+                } else if rel.ends_with(".webp") {
+                    "image/webp"
+                } else if rel.ends_with(".svg") {
+                    "image/svg+xml"
+                } else if rel.ends_with(".pdf") {
+                    "application/pdf"
+                } else {
+                    "application/octet-stream"
+                };
+                let _ = write!(
+                    sock,
+                    "HTTP/1.1 200 OK\r\n{}Content-Type: {}\r\nCache-Control: max-age=31536000\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    CORS, mime, bytes.len()
+                );
+                let _ = sock.write_all(&bytes);
+            }
+            Err(e) => {
+                let body = format!("{{\"ok\":false,\"error\":{}}}", serde_json::json!(e));
+                let _ = write!(
+                    sock,
+                    "HTTP/1.1 404 Not Found\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    CORS, body.len(), body
+                );
+            }
+        }
         return;
     }
     if path == "/events" {

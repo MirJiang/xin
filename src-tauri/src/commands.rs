@@ -187,6 +187,18 @@ pub fn view_create(ctx: Ctx, db_id: i64, name: String, ty: String) -> Result<cra
     lock(&ctx)?.view_create(db_id, &name, &ty)
 }
 
+// ---------- attachments ----------
+
+#[tauri::command]
+pub fn attach_save(ctx: Ctx, filename: String, data: String) -> Result<String, String> {
+    lock(&ctx)?.attach_save(&filename, &data)
+}
+
+#[tauri::command]
+pub fn attach_path(ctx: Ctx, rel: String) -> Result<String, String> {
+    lock(&ctx)?.attach_path(&rel)
+}
+
 // ---------- reminders ----------
 
 #[tauri::command]
@@ -457,6 +469,7 @@ pub fn all() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         mcp_pending_list, mcp_pending_reject, mcp_pending_approve,
         chat_session_open, chat_session_get, chat_append, chat_sessions, chat_new_session, chat_clear,
         due_tasks,
+        attach_save, attach_path,
         search_query, search_reindex,
         db_list, db_create, db_rename, db_delete, db_load,
         field_create, field_update, field_delete, field_move, field_convert, view_update,

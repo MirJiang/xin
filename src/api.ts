@@ -248,6 +248,9 @@ export const api = {
   commentResolve: (id: number, resolved: boolean) =>
     call<void>("comment_resolve", { id, resolved }),
   commentDelete: (id: number) => call<void>("comment_delete", { id }),
+  attachSave: (filename: string, data: string) =>
+    call<string>("attach_save", { filename, data }),
+  attachPath: (rel: string) => call<string>("attach_path", { rel }),
   dbSetFavorite: (id: number, favorite: boolean) =>
     call<void>("db_set_favorite", { id, favorite }),
   trashList: () => call<TrashItem[]>("trash_list"),

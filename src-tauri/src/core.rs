@@ -146,6 +146,34 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
+/// Minimal base64 decoder (no extra dependency needed for one upload path).
+fn b64_decode(s: &str) -> Option<Vec<u8>> {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut table = [255u8; 256];
+    for (i, c) in T.iter().enumerate() {
+        table[*c as usize] = i as u8;
+    }
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for ch in s.bytes() {
+        if ch == b'=' || ch == b'\n' || ch == b'\r' || ch == b' ' {
+            continue;
+        }
+        let v = table[ch as usize];
+        if v == 255 {
+            return None;
+        }
+        buf = (buf << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
 pub fn config_path() -> PathBuf {
     let appdata = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
     PathBuf::from(appdata).join("xin").join("config.json")
@@ -1122,6 +1150,50 @@ impl Core {
         }
         out.sort_by(|a, b| a["date"].as_str().cmp(&b["date"].as_str()));
         Ok(out)
+    }
+
+    // ---------- attachments (image upload) ----------
+
+    /// Saves a pasted/uploaded file into `<ws>/attachments/` and returns its workspace-relative path.
+    pub fn attach_save(&self, filename: &str, data_base64: &str) -> Result<String, String> {
+        let ws = self.ws()?;
+        let bytes = b64_decode(data_base64).ok_or("invalid base64 payload")?;
+        if bytes.len() > 32 * 1024 * 1024 {
+            return Err("attachment too large (max 32MB)".into());
+        }
+        let ext = std::path::Path::new(filename)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("bin")
+            .to_ascii_lowercase();
+        let ext: String = ext.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
+        // content-addressed name keeps uploads deduplicated and avoids collisions
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in &bytes {
+            hash ^= *b as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let name = format!("{hash:016x}.{}", if ext.is_empty() { "bin" } else { &ext });
+        let dir = ws.join("attachments");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join(&name), &bytes).map_err(|e| e.to_string())?;
+        Ok(format!("attachments/{name}"))
+    }
+
+    /// Absolute path of a workspace-relative attachment (for Tauri's asset protocol).
+    pub fn attach_path(&self, rel: &str) -> Result<String, String> {
+        let clean = rel.trim_start_matches('/');
+        if clean.contains("..") {
+            return Err("invalid path".into());
+        }
+        let ws = self.ws()?;
+        Ok(ws.join(clean).to_string_lossy().to_string())
+    }
+
+    /// Reads an attachment's bytes (bridge serves these to the web UI).
+    pub fn attach_read(&self, rel: &str) -> Result<Vec<u8>, String> {
+        let p = self.attach_path(rel)?;
+        std::fs::read(&p).map_err(|e| format!("{rel}: {e}"))
     }
 
     // ---------- sync (git) ----------

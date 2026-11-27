@@ -11,7 +11,14 @@ export default function EditorPane({ id }: { id: number }) {
   const { set, saveState } = useApp();
   const qc = useQueryClient();
   const { data } = useQuery({ queryKey: ["page", id], queryFn: () => api.pageLoad(id) });
-  const editor = useCreateBlockNote();
+  const editor = useCreateBlockNote({
+    // pasted / dragged images go into <ws>/attachments and render through the bridge or asset://
+    uploadFile: async (file: File) => {
+      const { uploadAttachment, attachmentUrl } = await import("../attach");
+      const rel = await uploadAttachment(file);
+      return attachmentUrl(rel);
+    },
+  });
   const loaded = useRef(false);
   const suppress = useRef(false);
   const timer = useRef<number | undefined>(undefined);
