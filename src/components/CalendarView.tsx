@@ -30,28 +30,51 @@ function DayItem({
   title,
   chip,
   overdue,
+  span,
   onOpen,
+  onRepeat,
 }: {
   row: DbRow;
   title: string;
   chip?: { id: string; name: string; color?: string };
   overdue: boolean;
+  span?: "single" | "start" | "mid" | "end";
   onOpen: () => void;
+  onRepeat?: (rowId: number, rule: string) => void;
 }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: row.id });
+  const repeat = typeof row.data.__repeat === "string" ? (row.data.__repeat as string) : "";
+  const next = repeat === "" ? "daily" : repeat === "daily" ? "weekly" : repeat === "weekly" ? "monthly" : "";
+  const repeatLabel: Record<string, string> = { daily: "每天", weekly: "每周", monthly: "每月" };
   return (
     <div
       ref={setNodeRef}
       {...listeners}
       {...attributes}
-      className={"cal-item" + (overdue ? " overdue" : "") + (isDragging ? " dragging" : "")}
+      className={
+        "cal-item" + (overdue ? " overdue" : "") + (isDragging ? " dragging" : "") + (span ? " span-" + span : "")
+      }
       onClick={(e) => {
         e.stopPropagation();
         onOpen();
       }}
     >
       <span className="cal-item-title">{title}</span>
+      {repeat && <span className="cal-repeat-tag">↻{repeatLabel[repeat] ?? repeat}</span>}
       {chip ? <OptionChip opt={chip} /> : null}
+      {onRepeat && (
+        <button
+          className="cal-repeat"
+          title={next ? `设为${repeatLabel[next]}重复` : "取消重复"}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onRepeat(row.id, next);
+          }}
+        >
+          ↻
+        </button>
+      )}
     </div>
   );
 }
@@ -61,21 +84,25 @@ function DayCell({
   inMonth,
   isToday,
   rows,
+  spans,
   titleOf,
   chipOf,
   isOverdue,
   onAdd,
   onOpenRow,
+  onRepeat,
 }: {
   date: Date;
   inMonth: boolean;
   isToday: boolean;
   rows: DbRow[];
+  spans: ("single" | "start" | "mid" | "end")[];
   titleOf: (r: DbRow) => string;
   chipOf: (r: DbRow) => { id: string; name: string; color?: string } | undefined;
   isOverdue: (r: DbRow) => boolean;
   onAdd: (dateKey: string) => void;
   onOpenRow: (r: DbRow) => void;
+  onRepeat?: (rowId: number, rule: string) => void;
 }) {
   const key = ymd(date);
   const { setNodeRef, isOver } = useDroppable({ id: "day:" + key });
@@ -88,14 +115,16 @@ function DayCell({
     >
       <div className="cal-daynum">{date.getDate()}</div>
       <div className="cal-items">
-        {rows.map((r) => (
+        {rows.map((r, i) => (
           <DayItem
-            key={r.id}
+            key={r.id + ":" + i}
             row={r}
             title={titleOf(r)}
             chip={chipOf(r)}
             overdue={isOverdue(r)}
+            span={spans[i]}
             onOpen={() => onOpenRow(r)}
+            onRepeat={onRepeat}
           />
         ))}
       </div>
@@ -108,22 +137,32 @@ export default function CalendarView({
   fields,
   rows,
   dateFieldId,
+  endFieldId,
   mode,
+  weekStart,
   onPatch,
   onAddRow,
   onPickDateField,
+  onPickEndField,
   onModeChange,
+  onWeekStartChange,
   onReorder,
+  onRepeat,
 }: {
   fields: DbField[];
   rows: DbRow[];
   dateFieldId: number | null;
+  endFieldId?: number | null;
   mode: "month" | "week";
+  weekStart?: 0 | 1;
   onPatch: (rowId: number, fieldId: number, value: unknown) => void;
   onAddRow: (data?: Record<string, unknown>) => void;
   onPickDateField: (fieldId: number) => void;
+  onPickEndField?: (fieldId: number | null) => void;
   onModeChange: (m: "month" | "week") => void;
+  onWeekStartChange?: (n: 0 | 1) => void;
   onReorder: (ids: number[]) => void;
+  onRepeat?: (rowId: number, rule: string) => void;
 }) {
   const dateField =
     fields.find((f) => f.id === dateFieldId && f.type === "date") ??
@@ -140,22 +179,58 @@ export default function CalendarView({
   const today = ymd(new Date());
 
   const byDate = useMemo(() => {
-    const map = new Map<string, DbRow[]>();
+    const map = new Map<string, { row: DbRow; span: "single" | "start" | "mid" | "end" }[]>();
     if (!dateField) return map;
+    const endField = endFieldId ? fields.find((f) => f.id === endFieldId) : undefined;
+    const addDays = (key: string, n: number) => {
+      const [y, m, d] = key.split("-").map(Number);
+      const dt = new Date(y, m - 1, d + n);
+      return ymd(dt);
+    };
     for (const r of rows) {
-      const key = parseDate(r.data[String(dateField.id)]);
-      if (!key) continue;
-      const arr = map.get(key) ?? [];
-      arr.push(r);
-      map.set(key, arr);
+      const start = parseDate(r.data[String(dateField.id)]);
+      if (!start) continue;
+      const endRaw = endField ? parseDate(r.data[String(endField.id)]) : null;
+      const end = endRaw && endRaw >= start ? endRaw : null;
+      // 跨天事件：起始~结束之间每天各出现一次，端点标记 span 供样式区分
+      const spanDays = end
+        ? Math.min(60, Math.max(1, Math.round((Date.parse(end) - Date.parse(start)) / 86_400_000) + 1))
+        : 1;
+      const repeat = typeof r.data.__repeat === "string" ? (r.data.__repeat as string) : "";
+      // 周期重复：只在显示层展开，不写多份数据
+      const occ: string[] = [];
+      let cur = start;
+      const stepDays = repeat === "daily" ? 1 : repeat === "weekly" ? 7 : repeat === "monthly" ? 0 : -1;
+      const limit = repeat ? 60 : 1;
+      for (let i = 0; i < limit; i++) {
+        occ.push(cur);
+        if (stepDays === 0) {
+          const [y, m, d] = cur.split("-").map(Number);
+          const dt = new Date(y, m, d);
+          dt.setMonth(dt.getMonth() + 1);
+          cur = ymd(dt);
+        } else if (stepDays > 0) {
+          cur = addDays(cur, stepDays);
+        } else break;
+      }
+      for (const occStart of occ) {
+        for (let k = 0; k < spanDays; k++) {
+          const key = addDays(occStart, k);
+          const span: "single" | "start" | "mid" | "end" =
+            spanDays === 1 ? "single" : k === 0 ? "start" : k === spanDays - 1 ? "end" : "mid";
+          const arr = map.get(key) ?? [];
+          arr.push({ row: r, span });
+          map.set(key, arr);
+        }
+      }
     }
     return map;
-  }, [rows, dateField]);
+  }, [rows, dateField, endFieldId, fields]);
 
   const cells = useMemo(() => {
+    const ws = weekStart === 0 ? 0 : 1; // 0 = 周日开始, 1 = 周一开始
     if (mode === "week") {
-      // week containing the cursor day (monday-first)
-      const offset = (cursor.getDay() + 6) % 7;
+      const offset = (cursor.getDay() - ws + 7) % 7;
       const start = new Date(cursor);
       start.setDate(cursor.getDate() - offset);
       return Array.from({ length: 7 }, (_, i) => {
@@ -165,7 +240,7 @@ export default function CalendarView({
       });
     }
     const first = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
-    const offset = (first.getDay() + 6) % 7;
+    const offset = (first.getDay() - ws + 7) % 7;
     const start = new Date(first);
     start.setDate(first.getDate() - offset);
     return Array.from({ length: 42 }, (_, i) => {
@@ -173,7 +248,9 @@ export default function CalendarView({
       d.setDate(start.getDate() + i);
       return d;
     });
-  }, [cursor, mode]);
+  }, [cursor, mode, weekStart]);
+
+  const WEEKDAYS = weekStart === 0 ? ["日", "一", "二", "三", "四", "五", "六"] : ["一", "二", "三", "四", "五", "六", "日"];
 
   if (!dateField) {
     return (
@@ -253,6 +330,16 @@ export default function CalendarView({
           </div>
         </div>
         <div className="cal-field">
+          {onWeekStartChange && (
+            <select
+              value={weekStart === 0 ? 0 : 1}
+              title="每周从哪天开始"
+              onChange={(e) => onWeekStartChange(Number(e.target.value) === 0 ? 0 : 1)}
+            >
+              <option value={1}>周一起</option>
+              <option value={0}>周日起</option>
+            </select>
+          )}
           <span className="muted small">日期字段</span>
           <select value={dateField.id} onChange={(e) => onPickDateField(Number(e.target.value))}>
             {fields
@@ -263,30 +350,49 @@ export default function CalendarView({
                 </option>
               ))}
           </select>
+          {fields.filter((f) => f.type === "date").length > 1 && (
+            <select
+              value={endFieldId ?? 0}
+              title="结束日期字段（跨天事件）"
+              onChange={(e) => onPickEndField?.(Number(e.target.value) || null)}
+            >
+              <option value={0}>无结束日期</option>
+              {fields
+                .filter((f) => f.type === "date" && f.id !== dateField.id)
+                .map((f) => (
+                  <option key={f.id} value={f.id}>
+                    结束：{f.name}
+                  </option>
+                ))}
+            </select>
+          )}
         </div>
       </div>
 
       <DndContext sensors={sensors} onDragStart={onDragStart} onDragEnd={onDragEnd}>
         <div className={"cal-grid" + (mode === "week" ? " week" : "")}>
-          {["一", "二", "三", "四", "五", "六", "日"].map((w) => (
+          {WEEKDAYS.map((w) => (
             <div key={w} className="cal-weekday">
               {w}
             </div>
           ))}
           {cells.map((d) => {
             const key = ymd(d);
+            const items = byDate.get(key) ?? [];
             return (
               <DayCell
                 key={key}
                 date={d}
                 inMonth={mode === "week" ? true : d.getMonth() === cursor.getMonth()}
                 isToday={key === today}
-                rows={byDate.get(key) ?? []}
+                rows={items.map((i) => i.row)}
+                spans={items.map((i) => i.span)}
                 titleOf={titleOf}
                 chipOf={chipOf}
                 isOverdue={isOverdue}
                 onAdd={(day) => onAddRow({ [String(dateField.id)]: day })}
                 onOpenRow={(r) => onPatch(r.id, dateField.id, null)}
+                onRepeat={onRepeat}
               />
             );
           })}

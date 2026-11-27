@@ -2115,3 +2115,44 @@ button.primary.small {
 .td-frozen {
   box-shadow: 1px 0 0 var(--line);
 }
+
+/* ===== P4-5: calendar spans + repeat + week start ===== */
+.cal-item.span-start {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  margin-right: -4px;
+}
+.cal-item.span-mid {
+  border-radius: 0;
+  margin-left: -4px;
+  margin-right: -4px;
+}
+.cal-item.span-end {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  margin-left: -4px;
+}
+.cal-repeat-tag {
+  font-size: 10px;
+  color: var(--accent);
+  background: #eef2ff;
+  border-radius: 5px;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+.cal-repeat {
+  opacity: 0;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  color: var(--ink-soft);
+  font-size: 11px;
+  flex: 0 0 auto;
+}
+.cal-item:hover .cal-repeat {
+  opacity: 1;
+}
+.cal-repeat:hover {
+  background: #fff;
+  color: var(--accent);
+}

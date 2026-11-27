@@ -93,6 +93,8 @@ export interface DbView {
     dateField?: number;
     sort?: { fieldId: number; desc: boolean };
     calendarMode?: "month" | "week";
+    weekStart?: 0 | 1;
+    endField?: number | null;
     filters?: { fieldId: number; op: string; value?: string }[];
     colWidths?: Record<string, number>;
     rowHeight?: "compact" | "normal" | "tall";

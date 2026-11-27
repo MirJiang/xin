@@ -374,9 +374,30 @@ export default function DbPane({ id }: { id: number }) {
             fields={db.fields}
             rows={rows}
             dateFieldId={view?.config?.dateField ?? null}
+            endFieldId={view?.config?.endField ?? null}
             mode={view?.config?.calendarMode === "week" ? "week" : "month"}
+            weekStart={view?.config?.weekStart === 0 ? 0 : 1}
             onPatch={patch}
             onAddRow={addRow}
+            onRepeat={async (rowId, rule) => {
+              const row = rows.find((r) => r.id === rowId);
+              if (!row) return;
+              const data = { ...row.data } as Record<string, unknown>;
+              if (rule) data.__repeat = rule;
+              else delete data.__repeat;
+              setRows((rs) => rs.map((r) => (r.id === rowId ? { ...r, data } : r)));
+              await api.rowUpdate(rowId, data);
+            }}
+            onWeekStartChange={async (n) => {
+              if (!view) return;
+              await api.viewUpdate(view.id, undefined, { ...(view.config ?? {}), weekStart: n });
+              await load();
+            }}
+            onPickEndField={async (fid) => {
+              if (!view) return;
+              await api.viewUpdate(view.id, undefined, { ...(view.config ?? {}), endField: fid });
+              await load();
+            }}
             onReorder={(ids) => setRows((rs) => ids.map((i) => rs.find((r) => r.id === i)).filter(Boolean) as DbRow[])}
             onModeChange={async (m) => {
               if (!view) return;
