@@ -17,6 +17,14 @@ export interface Page {
   created: number;
   icon: string | null;
   favorite: boolean;
+  cover: string | null;
+}
+export interface PageComment {
+  id: number;
+  author: string;
+  content: string;
+  resolved: boolean;
+  created: number;
 }
 export interface TrashItem {
   kind: "page" | "database";
@@ -233,6 +241,13 @@ export const api = {
   pageSetIcon: (id: number, icon: string | null) => call<Page>("page_set_icon", { id, icon }),
   pageSetFavorite: (id: number, favorite: boolean) =>
     call<Page>("page_set_favorite", { id, favorite }),
+  pageSetCover: (id: number, cover: string | null) => call<Page>("page_set_cover", { id, cover }),
+  commentsList: (pageId: number) => call<PageComment[]>("comments_list", { pageId }),
+  commentAdd: (pageId: number, content: string) =>
+    call<PageComment>("comment_add", { pageId, content }),
+  commentResolve: (id: number, resolved: boolean) =>
+    call<void>("comment_resolve", { id, resolved }),
+  commentDelete: (id: number) => call<void>("comment_delete", { id }),
   dbSetFavorite: (id: number, favorite: boolean) =>
     call<void>("db_set_favorite", { id, favorite }),
   trashList: () => call<TrashItem[]>("trash_list"),

@@ -60,6 +60,26 @@ fn dispatch(
             gi(args, "id").ok_or("id required")?,
             gs(args, "icon")
         )?)),
+        "page_set_cover" => Ok(json!(c.page_set_cover(
+            gi(args, "id").ok_or("id required")?,
+            gs(args, "cover")
+        )?)),
+        "comments_list" => Ok(json!(c.comments_list(gi(args, "pageId").ok_or("pageId required")?)?)),
+        "comment_add" => Ok(json!(c.comment_add(
+            gi(args, "pageId").ok_or("pageId required")?,
+            gs(args, "content").ok_or("content required")?
+        )?)),
+        "comment_resolve" => {
+            c.comment_resolve(
+                gi(args, "id").ok_or("id required")?,
+                g(args, "resolved").and_then(|v| v.as_bool()).unwrap_or(true),
+            )?;
+            Ok(Value::Null)
+        }
+        "comment_delete" => {
+            c.comment_delete(gi(args, "id").ok_or("id required")?)?;
+            Ok(Value::Null)
+        }
         "page_set_favorite" => Ok(json!(c.page_set_favorite(
             gi(args, "id").ok_or("id required")?,
             g(args, "favorite").and_then(|v| v.as_bool()).unwrap_or(false)

@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BlockNoteView } from "@blocknote/mantine";
 import { useCreateBlockNote } from "@blocknote/react";
 import { Copy, Check } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../store";
+import PageExtras from "./PageExtras";
 
 export default function EditorPane({ id }: { id: number }) {
   const { set, saveState } = useApp();
+  const qc = useQueryClient();
   const { data } = useQuery({ queryKey: ["page", id], queryFn: () => api.pageLoad(id) });
   const editor = useCreateBlockNote();
   const loaded = useRef(false);
@@ -58,6 +60,10 @@ export default function EditorPane({ id }: { id: number }) {
     window.setTimeout(() => setCopied(false), 1500);
   };
 
+  const refreshPage = async () => {
+    qc.invalidateQueries({ queryKey: ["page", id] });
+  };
+
   if (!data) return <div className="pane-empty">加载中…</div>;
 
   return (
@@ -70,6 +76,7 @@ export default function EditorPane({ id }: { id: number }) {
           {copied ? <Check size={15} /> : <Copy size={15} />}
         </button>
       </div>
+      <PageExtras page={data.page} blocks={data.blocks} onRefresh={refreshPage} />
       <div className="editor-scroll">
         <BlockNoteView
           editor={editor}

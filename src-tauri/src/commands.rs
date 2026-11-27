@@ -101,6 +101,31 @@ pub fn page_set_favorite(ctx: Ctx, id: i64, favorite: bool) -> Result<crate::cor
 }
 
 #[tauri::command]
+pub fn page_set_cover(ctx: Ctx, id: i64, cover: Option<String>) -> Result<crate::core::PageRow, String> {
+    lock(&ctx)?.page_set_cover(id, cover.as_deref())
+}
+
+#[tauri::command]
+pub fn comments_list(ctx: Ctx, page_id: i64) -> Result<Vec<Value>, String> {
+    lock(&ctx)?.comments_list(page_id)
+}
+
+#[tauri::command]
+pub fn comment_add(ctx: Ctx, page_id: i64, content: String) -> Result<Value, String> {
+    lock(&ctx)?.comment_add(page_id, &content)
+}
+
+#[tauri::command]
+pub fn comment_resolve(ctx: Ctx, id: i64, resolved: bool) -> Result<(), String> {
+    lock(&ctx)?.comment_resolve(id, resolved)
+}
+
+#[tauri::command]
+pub fn comment_delete(ctx: Ctx, id: i64) -> Result<(), String> {
+    lock(&ctx)?.comment_delete(id)
+}
+
+#[tauri::command]
 pub fn db_set_favorite(ctx: Ctx, id: i64, favorite: bool) -> Result<(), String> {
     lock(&ctx)?.db_set_favorite(id, favorite)
 }
@@ -425,8 +450,8 @@ pub fn all() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         folder_list, folder_create, folder_rename, folder_move, folder_delete,
         page_list, page_create, page_rename, page_move, page_delete,
         page_load, page_save, page_export_md,
-        page_purge, page_set_icon, page_set_favorite, db_set_favorite,
-        trash_list, trash_restore, trash_purge, favorites_list,
+        page_purge, page_set_icon, page_set_favorite, page_set_cover, db_set_favorite,
+        trash_list, trash_restore, trash_purge, favorites_list, comments_list, comment_add, comment_resolve, comment_delete,
         sync_status, sync_init, sync_set_remote, sync_commit, sync_pull, sync_push,
         view_create, view_delete,
         mcp_pending_list, mcp_pending_reject, mcp_pending_approve,

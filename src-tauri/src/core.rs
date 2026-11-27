@@ -81,6 +81,7 @@ pub struct PageRow {
     pub created: i64,
     pub icon: Option<String>,
     pub favorite: bool,
+    pub cover: Option<String>,
 }
 
 /// One entry of the trash (page or database), AppFlowy-style.
@@ -93,7 +94,7 @@ pub struct TrashItem {
     pub subtitle: Option<String>,
 }
 
-const PAGE_COLS: &str = "id,folder_id,title,slug,rel_path,mtime,created,icon,favorite";
+const PAGE_COLS: &str = "id,folder_id,title,slug,rel_path,mtime,created,icon,favorite,cover";
 
 fn page_row(r: &rusqlite::Row) -> rusqlite::Result<PageRow> {
     Ok(PageRow {
@@ -106,6 +107,7 @@ fn page_row(r: &rusqlite::Row) -> rusqlite::Result<PageRow> {
         created: r.get(6)?,
         icon: r.get(7)?,
         favorite: r.get::<_, i64>(8)? != 0,
+        cover: r.get(9)?,
     })
 }
 
@@ -206,9 +208,11 @@ impl Core {
                created INTEGER NOT NULL,
                icon TEXT,
                favorite INTEGER NOT NULL DEFAULT 0,
-               deleted_at INTEGER);",
+               deleted_at INTEGER,
+               cover TEXT);",
         )
         .map_err(|e| e.to_string())?;
+        add_column_if_missing(&db, "page", "cover", "TEXT")?;
         // migrations for workspaces created by earlier builds
         add_column_if_missing(&db, "page", "icon", "TEXT")?;
         add_column_if_missing(&db, "page", "favorite", "INTEGER NOT NULL DEFAULT 0")?;
@@ -234,6 +238,13 @@ impl Core {
                session_id INTEGER NOT NULL,
                role TEXT NOT NULL,
                content TEXT NOT NULL,
+               created INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS page_comment(
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               page_id INTEGER NOT NULL,
+               author TEXT NOT NULL DEFAULT '我',
+               content TEXT NOT NULL,
+               resolved INTEGER NOT NULL DEFAULT 0,
                created INTEGER NOT NULL);",
         )
         .map_err(|e| e.to_string())?;
@@ -594,6 +605,64 @@ impl Core {
         )
         .map_err(|e| e.to_string())?;
         self.page_get(id)
+    }
+
+    pub fn page_set_cover(&self, id: i64, cover: Option<&str>) -> Result<PageRow, String> {
+        let db = self.db()?;
+        db.execute(
+            "UPDATE page SET cover=?1, mtime=?2 WHERE id=?3",
+            rusqlite::params![cover, now(), id],
+        )
+        .map_err(|e| e.to_string())?;
+        self.page_get(id)
+    }
+
+    // ---------- page comments ----------
+
+    pub fn comments_list(&self, page_id: i64) -> Result<Vec<Value>, String> {
+        let db = self.db()?;
+        let mut st = db
+            .prepare("SELECT id,author,content,resolved,created FROM page_comment WHERE page_id=?1 ORDER BY id DESC")
+            .map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map([page_id], |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "author": r.get::<_, String>(1)?,
+                    "content": r.get::<_, String>(2)?,
+                    "resolved": r.get::<_, i64>(3)? != 0,
+                    "created": r.get::<_, i64>(4)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn comment_add(&self, page_id: i64, content: &str) -> Result<Value, String> {
+        let db = self.db()?;
+        db.execute(
+            "INSERT INTO page_comment(page_id,author,content,resolved,created) VALUES(?1,'我',?2,0,?3)",
+            rusqlite::params![page_id, content, now()],
+        )
+        .map_err(|e| e.to_string())?;
+        let id = db.last_insert_rowid();
+        Ok(serde_json::json!({ "id": id, "author": "我", "content": content, "resolved": false, "created": now() }))
+    }
+
+    pub fn comment_resolve(&self, id: i64, resolved: bool) -> Result<(), String> {
+        let db = self.db()?;
+        db.execute(
+            "UPDATE page_comment SET resolved=?1 WHERE id=?2",
+            rusqlite::params![if resolved { 1 } else { 0 }, id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn comment_delete(&self, id: i64) -> Result<(), String> {
+        let db = self.db()?;
+        db.execute("DELETE FROM page_comment WHERE id=?1", [id]).map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     // ---------- trash (soft delete) ----------
