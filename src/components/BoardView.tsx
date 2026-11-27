@@ -3,6 +3,7 @@ import {
   DndContext,
   DragOverlay,
   PointerSensor,
+  closestCenter,
   useDraggable,
   useDroppable,
   useSensor,
@@ -26,12 +27,17 @@ function Card({
   onOpen: () => void;
 }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: row.id });
+  // cards are drop targets too, so a card can be dropped *between* two cards in a column
+  const { setNodeRef: setDropRef } = useDroppable({ id: "card:" + row.id });
   const titleField = fields.find((f) => f.type === "text") ?? fields[0];
   const title = String(row.data[String(titleField?.id)] ?? "未命名");
   const rest = fields.filter((f) => f.id !== groupField.id && f.id !== titleField?.id);
   return (
     <div
-      ref={setNodeRef}
+      ref={(el) => {
+        setNodeRef(el);
+        setDropRef(el);
+      }}
       {...listeners}
       {...attributes}
       className={"card" + (isDragging ? " dragging" : "")}
@@ -111,6 +117,7 @@ export default function BoardView({
   onPatch,
   onAddRow,
   onOpenRow,
+  onReorder,
 }: {
   fields: DbField[];
   rows: DbRow[];
@@ -118,6 +125,7 @@ export default function BoardView({
   onPatch: (rowId: number, fieldId: number, value: unknown) => void;
   onAddRow: (data?: Record<string, unknown>) => void;
   onOpenRow: (row: DbRow) => void;
+  onReorder: (ids: number[]) => void;
 }) {
   const groupField = useMemo(() => {
     const byId = fields.find((f) => f.id === groupFieldId);
@@ -142,12 +150,54 @@ export default function BoardView({
   const onDragEnd = (e: DragEndEvent) => {
     setDragId(null);
     const over = e.over?.id?.toString();
-    if (!over || !over.startsWith("col:")) return;
-    const optId = over.slice(4);
+    if (!over) return;
     const rowId = Number(e.active.id);
     const row = rows.find((r) => r.id === rowId);
-    if (!row || row.data[String(groupField.id)] === optId) return;
-    onPatch(rowId, groupField.id, optId === "" ? null : optId);
+    if (!row) return;
+
+    const groupKey = String(groupField.id);
+    const colOrder = cols.map((c) => c.id);
+    const groupOf = (r: DbRow): string => {
+      const v = r.data[groupKey];
+      const s = typeof v === "string" ? v : "";
+      return colOrder.includes(s) ? s : "";
+    };
+    // rows grouped in the same order the columns are rendered
+    const buckets = new Map<string, number[]>();
+    for (const g of [...colOrder, ""]) buckets.set(g, []);
+    for (const r of rows) buckets.get(groupOf(r))?.push(r.id);
+
+    let targetGroup: string;
+    let insertAt: number;
+    if (over.startsWith("card:")) {
+      const overId = Number(over.slice(5));
+      const overRow = rows.find((r) => r.id === overId);
+      if (!overRow) return;
+      targetGroup = groupOf(overRow);
+      const arr = buckets.get(targetGroup) ?? [];
+      const idx = arr.indexOf(overId);
+      insertAt = idx < 0 ? arr.length : idx;
+    } else if (over.startsWith("col:")) {
+      targetGroup = over.slice(4);
+      insertAt = (buckets.get(targetGroup) ?? []).length;
+    } else {
+      return;
+    }
+
+    // remove from its current bucket, then insert into the target position
+    for (const [, arr] of buckets) {
+      const i = arr.indexOf(rowId);
+      if (i >= 0) arr.splice(i, 1);
+    }
+    const target = buckets.get(targetGroup) ?? [];
+    target.splice(Math.min(insertAt, target.length), 0, rowId);
+
+    const ids: number[] = [];
+    for (const g of [...colOrder, ""]) ids.push(...(buckets.get(g) ?? []));
+    if (groupOf(row) !== targetGroup) {
+      onPatch(rowId, groupField.id, targetGroup === "" ? null : targetGroup);
+    }
+    onReorder(ids);
   };
 
   const dragged = rows.find((r) => r.id === dragId);
@@ -161,7 +211,7 @@ export default function BoardView({
           {groupField.name}
         </span>
       </div>
-      <DndContext sensors={sensors} onDragStart={onDragStart} onDragEnd={onDragEnd}>
+      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragStart={onDragStart} onDragEnd={onDragEnd}>
         <div className="board">
           {cols.map((c) => (
             <Column

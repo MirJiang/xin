@@ -395,6 +395,31 @@ pub fn delete_field(db: &Connection, id: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// Moves a field one slot left/right within its database (persisted through `sort`).
+pub fn move_field(db: &Connection, id: i64, delta: i64) -> Result<Vec<Field>, String> {
+    let (db_id, cur): (i64, i64) = db
+        .query_row("SELECT database_id, sort FROM db_field WHERE id=?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut fields = list_fields(db, db_id)?;
+    let pos = fields.iter().position(|f| f.id == id).ok_or("field not found")?;
+    let target = pos as i64 + delta;
+    if target < 0 || target as usize >= fields.len() {
+        return Ok(fields);
+    }
+    fields.swap(pos, target as usize);
+    for (i, f) in fields.iter().enumerate() {
+        db.execute(
+            "UPDATE db_field SET sort=?1 WHERE id=?2",
+            params![i as i64, f.id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    let _ = cur;
+    list_fields(db, db_id)
+}
+
 // ---------- views ----------
 
 fn row_to_view(r: &rusqlite::Row) -> rusqlite::Result<View> {
@@ -521,6 +546,18 @@ pub fn move_row(db: &Connection, id: i64, sort: i64) -> Result<Row, String> {
     .map_err(|e| e.to_string())
 }
 
+/// Rewrites row order from an explicit id list (drag & drop in grid/board).
+pub fn reorder_rows(db: &Connection, database_id: i64, ids: &[i64]) -> Result<Vec<Row>, String> {
+    for (i, id) in ids.iter().enumerate() {
+        db.execute(
+            "UPDATE db_row SET sort=?1 WHERE id=?2 AND database_id=?3",
+            params![i as i64, id, database_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    list_rows(db, database_id)
+}
+
 pub fn delete_row(db: &Connection, id: i64) -> Result<(), String> {
     db.execute("DELETE FROM db_row WHERE id=?1", [id]).map_err(|e| e.to_string())?;
     Ok(())
@@ -642,5 +679,36 @@ mod tests {
         assert!(create_view(&c, no_date.id, "看板", "board").is_err(), "board needs a select field");
         let grid = create_view(&c, no_date.id, "表格 2", "grid").unwrap();
         assert_eq!(grid.ty, "grid");
+    }
+
+    #[test]
+    fn field_and_row_reorder_persist() {
+        let c = mem();
+        let db_id = list_databases(&c).unwrap()[0].id;
+        let before: Vec<String> = list_fields(&c, db_id).unwrap().iter().map(|f| f.name.clone()).collect();
+        assert_eq!(before[0], "名称");
+
+        // move 状态 (index 1) left → becomes first, order persisted through `sort`
+        let status = list_fields(&c, db_id).unwrap()[1].clone();
+        move_field(&c, status.id, -1).unwrap();
+        let after: Vec<String> = list_fields(&c, db_id).unwrap().iter().map(|f| f.name.clone()).collect();
+        assert_eq!(after[0], "状态");
+        assert_eq!(after[1], "名称");
+        let sorts: Vec<i64> = list_fields(&c, db_id).unwrap().iter().map(|f| f.sort).collect();
+        assert_eq!(sorts, (0..sorts.len() as i64).collect::<Vec<_>>(), "sort renumbered 0..n");
+
+        // out-of-range move is a no-op, not an error
+        move_field(&c, status.id, -1).unwrap();
+        assert_eq!(list_fields(&c, db_id).unwrap()[0].name, "状态");
+
+        // row order follows the explicit id list
+        let a = create_row(&c, db_id, Some(json!({"1": "甲"}))).unwrap();
+        let b = create_row(&c, db_id, Some(json!({"1": "乙"}))).unwrap();
+        let rows = reorder_rows(&c, db_id, &[b.id, a.id]).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, b.id, "乙 first after reorder");
+        assert_eq!(rows[0].sort, 0);
+        assert_eq!(rows[1].id, a.id);
+        assert_eq!(rows[1].sort, 1);
     }
 }

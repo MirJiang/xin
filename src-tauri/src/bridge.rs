@@ -125,6 +125,17 @@ fn dispatch(
             g(args, "config").cloned()
         )?)),
         "field_delete" => { c.field_delete(gi(args, "id").ok_or("id required")?)?; Ok(Value::Null) }
+        "field_move" => Ok(json!(c.field_move(
+            gi(args, "id").ok_or("id required")?,
+            gi(args, "delta").unwrap_or(1)
+        )?)),
+        "rows_reorder" => {
+            let ids: Vec<i64> = g(args, "ids")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                .unwrap_or_default();
+            Ok(json!(c.rows_reorder(gi(args, "dbId").ok_or("dbId required")?, &ids)?))
+        }
         "view_update" => Ok(json!(c.view_update(
             gi(args, "id").ok_or("id required")?,
             gs(args, "name"),

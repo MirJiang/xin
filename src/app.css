@@ -1685,3 +1685,69 @@ button.primary.small {
   font-size: 11.5px;
   line-height: 1.5;
 }
+
+/* ===== P3.5: virtual grid / calendar week + drag ===== */
+.grid-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.cal-grid.week .cal-cell {
+  min-height: 320px;
+}
+.cal-cell.over {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.cal-item.dragging {
+  opacity: 0.35;
+}
+.cal-item.overlay {
+  box-shadow: 0 10px 24px rgba(16, 24, 40, 0.18);
+  cursor: grabbing;
+}
+.seg {
+  display: inline-flex;
+  background: var(--bg);
+  border-radius: 8px;
+  padding: 2px;
+  margin-left: 8px;
+}
+.seg-btn {
+  border-radius: 6px;
+  padding: 3px 10px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.seg-btn.on {
+  background: #fff;
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.08);
+}
+
+/* P3.5: single scroll container so the grid can virtualize */
+.db-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.grid-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 4px 0 8px;
+}
+.grid-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.board-wrap,
+.cal-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+}

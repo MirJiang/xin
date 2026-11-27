@@ -190,48 +190,88 @@ export default function GridView({
     getCoreRowModel: getCoreRowModel(),
   });
 
+  // lightweight row virtualization: a 10k-row sheet only mounts the visible window
+  const ROW_H = 34;
+  const OVERSCAN = 8;
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewport, setViewport] = useState(600);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const allRows = table.getRowModel().rows;
+  const total = allRows.length;
+  const start = Math.max(0, Math.floor(scrollTop / ROW_H) - OVERSCAN);
+  const end = Math.min(total, Math.ceil((scrollTop + viewport) / ROW_H) + OVERSCAN);
+  const visible = allRows.slice(start, end);
+  const padTop = start * ROW_H;
+  const padBottom = Math.max(0, (total - end) * ROW_H);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onScroll = () => setScrollTop(el.scrollTop);
+    el.addEventListener("scroll", onScroll, { passive: true });
+    const ro = new ResizeObserver(() => setViewport(el.clientHeight));
+    ro.observe(el);
+    setViewport(el.clientHeight);
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      ro.disconnect();
+    };
+  }, []);
+
   return (
     <div className="grid-wrap">
-      <table className="grid">
-        <thead>
-          {table.getHeaderGroups().map((hg) => (
-            <tr key={hg.id}>
-              {hg.headers.map((h) => (
-                <th key={h.id} style={{ width: h.getSize() }}>
-                  <span className="th-wrap">
-                    {flexRender(h.column.columnDef.header, h.getContext())}
-                    {h.column.id !== "__idx" && h.column.id !== "__del" && (
-                      <button
-                        className="icon-btn tiny th-del"
-                        title="删除字段"
-                        onClick={() => onDeleteField(Number(h.column.id))}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    )}
-                  </span>
-                </th>
-              ))}
+      <div className="grid-scroll" ref={scrollRef}>
+        <table className="grid">
+          <thead>
+            {table.getHeaderGroups().map((hg) => (
+              <tr key={hg.id}>
+                {hg.headers.map((h) => (
+                  <th key={h.id} style={{ width: h.getSize() }}>
+                    <span className="th-wrap">
+                      {flexRender(h.column.columnDef.header, h.getContext())}
+                      {h.column.id !== "__idx" && h.column.id !== "__del" && (
+                        <button
+                          className="icon-btn tiny th-del"
+                          title="删除字段"
+                          onClick={() => onDeleteField(Number(h.column.id))}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
+                    </span>
+                  </th>
+                ))}
+              </tr>
+            ))}
+          </thead>
+          <tbody>
+            {padTop > 0 && (
+              <tr aria-hidden style={{ height: padTop }}>
+                <td colSpan={fields.length + 2} style={{ padding: 0, border: 0 }} />
+              </tr>
+            )}
+            {visible.map((r) => (
+              <tr key={r.id} style={{ height: ROW_H }}>
+                {r.getVisibleCells().map((cell) => (
+                  <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>
+                ))}
+              </tr>
+            ))}
+            {padBottom > 0 && (
+              <tr aria-hidden style={{ height: padBottom }}>
+                <td colSpan={fields.length + 2} style={{ padding: 0, border: 0 }} />
+              </tr>
+            )}
+            <tr className="add-row-tr">
+              <td colSpan={fields.length + 2}>
+                <button className="add-row" onClick={onAddRow}>
+                  <Plus size={14} /> 新建行
+                </button>
+              </td>
             </tr>
-          ))}
-        </thead>
-        <tbody>
-          {table.getRowModel().rows.map((r) => (
-            <tr key={r.id}>
-              {r.getVisibleCells().map((cell) => (
-                <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>
-              ))}
-            </tr>
-          ))}
-          <tr className="add-row-tr">
-            <td colSpan={fields.length + 2}>
-              <button className="add-row" onClick={onAddRow}>
-                <Plus size={14} /> 新建行
-              </button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+          </tbody>
+        </table>
+      </div>
       <div className="add-field">
         {adding ? (
           <div className="add-field-form">

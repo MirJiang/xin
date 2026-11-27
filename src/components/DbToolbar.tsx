@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowDownAZ, ArrowUpAZ, Check, Columns3, ListFilter, Settings2 } from "lucide-react";
+import { ArrowDownAZ, ArrowUpAZ, Check, ChevronLeft, ChevronRight, Columns3, ListFilter, Settings2 } from "lucide-react";
 import type { DbField, DbView } from "../api";
 import { typeMeta } from "./GridView";
 
@@ -17,6 +17,7 @@ export default function DbToolbar({
   sort,
   onToggleField,
   onRenameField,
+  onMoveField,
   onSort,
   onGroupBy,
   onAddField,
@@ -28,6 +29,7 @@ export default function DbToolbar({
   sort: SortSpec | null;
   onToggleField: (id: number) => void;
   onRenameField: (id: number, name: string) => void;
+  onMoveField: (id: number, delta: number) => void;
   onSort: (s: SortSpec | null) => void;
   onGroupBy: (fieldId: number) => void;
   onAddField: () => void;
@@ -96,6 +98,14 @@ export default function DbToolbar({
               >
                 重命名
               </button>
+              <span className="tb-sort-actions">
+                <button className="tb-icon" title="左移" onClick={() => onMoveField(f.id, -1)}>
+                  <ChevronLeft size={13} />
+                </button>
+                <button className="tb-icon" title="右移" onClick={() => onMoveField(f.id, 1)}>
+                  <ChevronRight size={13} />
+                </button>
+              </span>
             </div>
           ))}
           <button className="tb-add" onClick={onAddField}>

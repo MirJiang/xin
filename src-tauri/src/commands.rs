@@ -237,6 +237,16 @@ pub fn field_delete(ctx: Ctx, id: i64) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn field_move(ctx: Ctx, id: i64, delta: i64) -> Result<Vec<crate::db::Field>, String> {
+    lock(&ctx)?.field_move(id, delta)
+}
+
+#[tauri::command]
+pub fn rows_reorder(ctx: Ctx, db_id: i64, ids: Vec<i64>) -> Result<Vec<crate::db::Row>, String> {
+    lock(&ctx)?.rows_reorder(db_id, &ids)
+}
+
+#[tauri::command]
 pub fn view_update(ctx: Ctx, id: i64, name: Option<String>, config: Option<Value>) -> Result<crate::db::View, String> {
     lock(&ctx)?.view_update(id, name.as_deref(), config)
 }
@@ -337,8 +347,8 @@ pub fn all() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         view_create,
         search_query, search_reindex,
         db_list, db_create, db_rename, db_delete, db_load,
-        field_create, field_update, field_delete, view_update,
-        row_list, row_create, row_update, row_patch, row_move, row_delete,
+        field_create, field_update, field_delete, field_move, view_update,
+        row_list, row_create, row_update, row_patch, row_move, row_delete, rows_reorder,
         settings_get, settings_set, ai_settings_get, ai_settings_set,
         ai_chat, ai_task
     ]

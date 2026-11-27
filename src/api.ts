@@ -73,7 +73,12 @@ export interface DbView {
   database_id: number;
   name: string;
   type: "grid" | "board" | "calendar";
-  config: { groupBy?: number; dateField?: number };
+  config: {
+    groupBy?: number;
+    dateField?: number;
+    sort?: { fieldId: number; desc: boolean };
+    calendarMode?: "month" | "week";
+  };
   sort: number;
 }
 export interface Database {
@@ -184,6 +189,8 @@ export const api = {
   fieldUpdate: (id: number, name?: string, config?: unknown) =>
     call<DbField>("field_update", { id, name, config }),
   fieldDelete: (id: number) => call<void>("field_delete", { id }),
+  fieldMove: (id: number, delta: number) => call<DbField[]>("field_move", { id, delta }),
+  rowsReorder: (dbId: number, ids: number[]) => call<DbRow[]>("rows_reorder", { dbId, ids }),
   viewUpdate: (id: number, name?: string, config?: unknown) =>
     call<DbView>("view_update", { id, name, config }),
   rowList: (dbId: number) => call<DbRow[]>("row_list", { dbId }),

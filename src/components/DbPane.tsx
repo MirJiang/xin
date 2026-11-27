@@ -40,6 +40,23 @@ export default function DbPane({ id }: { id: number }) {
   const isBoard = view?.type === "board";
   const isCalendar = view?.type === "calendar";
 
+  // sort lives in view.config so switching views / relaunching keeps it
+  useEffect(() => {
+    const s = view?.config?.sort;
+    setSort(s && typeof s.fieldId === "number" ? { fieldId: s.fieldId, desc: !!s.desc } : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view?.id]);
+
+  const persistSort = async (s: SortSpec | null) => {
+    setSort(s);
+    if (!view) return;
+    await api.viewUpdate(view.id, undefined, {
+      ...(view.config ?? {}),
+      sort: s ? { fieldId: s.fieldId, desc: s.desc } : null,
+    });
+    await load();
+  };
+
   // hooks must run before any early return
   const visibleFields = useMemo(
     () => (db ? db.fields.filter((f) => !hidden.has(f.id)) : []),
@@ -101,6 +118,17 @@ export default function DbPane({ id }: { id: number }) {
   const renameField = async (fieldId: number, name: string) => {
     await api.fieldUpdate(fieldId, name, undefined);
     await load();
+  };
+
+  const moveField = async (fieldId: number, delta: number) => {
+    await api.fieldMove(fieldId, delta);
+    await load();
+  };
+
+  const reorder = async (ids: number[]) => {
+    setRows((rs) => ids.map((id) => rs.find((r) => r.id === id)).filter(Boolean) as DbRow[]);
+    const next = await api.rowsReorder(id, ids);
+    setRows(next);
   };
 
   const groupBy = async (fieldId: number) => {
@@ -204,7 +232,8 @@ export default function DbPane({ id }: { id: number }) {
           })
         }
         onRenameField={renameField}
-        onSort={setSort}
+        onMoveField={moveField}
+        onSort={persistSort}
         onGroupBy={groupBy}
         onAddField={() => setAddingField(true)}
       />
@@ -214,8 +243,15 @@ export default function DbPane({ id }: { id: number }) {
             fields={db.fields}
             rows={rows}
             dateFieldId={view?.config?.dateField ?? null}
+            mode={view?.config?.calendarMode === "week" ? "week" : "month"}
             onPatch={patch}
             onAddRow={addRow}
+            onReorder={(ids) => setRows((rs) => ids.map((i) => rs.find((r) => r.id === i)).filter(Boolean) as DbRow[])}
+            onModeChange={async (m) => {
+              if (!view) return;
+              await api.viewUpdate(view.id, undefined, { ...(view.config ?? {}), calendarMode: m });
+              await load();
+            }}
             onPickDateField={async (fid) => {
               if (!view) return;
               await api.viewUpdate(view.id, undefined, { ...(view.config ?? {}), dateField: fid });
@@ -230,6 +266,7 @@ export default function DbPane({ id }: { id: number }) {
             onPatch={patch}
             onAddRow={addRow}
             onOpenRow={() => {}}
+            onReorder={reorder}
           />
         ) : (
           <GridView

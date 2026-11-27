@@ -236,8 +236,10 @@ export default function Sidebar({
 
   const rootPages = pages.filter((p) => p.folder_id === null);
   const wsName = ws ? ws.split(/[\\/]/).filter(Boolean).pop() : "工作区";
-  const favPages = favorites.filter((f) => f.kind === "page");
-  const favDbs = favorites.filter((f) => f.kind === "database");
+  const byTitle = (a: { title: string }, b: { title: string }) =>
+    a.title.localeCompare(b.title, "zh-Hans-CN");
+  const favPages = favorites.filter((f) => f.kind === "page").sort(byTitle);
+  const favDbs = favorites.filter((f) => f.kind === "database").sort(byTitle);
 
   return (
     <aside className="sidebar">

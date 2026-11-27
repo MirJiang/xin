@@ -248,6 +248,12 @@ impl Core {
     pub fn field_delete(&self, id: i64) -> Result<(), String> {
         crate::db::delete_field(self.db()?, id)
     }
+    pub fn field_move(&self, id: i64, delta: i64) -> Result<Vec<crate::db::Field>, String> {
+        crate::db::move_field(self.db()?, id, delta)
+    }
+    pub fn rows_reorder(&self, db_id: i64, ids: &[i64]) -> Result<Vec<crate::db::Row>, String> {
+        crate::db::reorder_rows(self.db()?, db_id, ids)
+    }
     pub fn view_update(&self, id: i64, name: Option<&str>, config: Option<Value>) -> Result<crate::db::View, String> {
         crate::db::update_view(self.db()?, id, name, config)
     }
