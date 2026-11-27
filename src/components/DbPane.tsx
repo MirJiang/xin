@@ -48,6 +48,8 @@ export default function DbPane({ id }: { id: number }) {
   const [filters, setFilters] = useState<FilterSpec[]>([]);
   const [rowHeight, setRowHeight] = useState<"compact" | "normal" | "tall">("normal");
   const [colWidths, setColWidths] = useState<Record<string, number>>({});
+  const [frozen, setFrozen] = useState(0);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
   const [addingField, setAddingField] = useState(false);
 
   const load = useCallback(async () => {
@@ -72,6 +74,8 @@ export default function DbPane({ id }: { id: number }) {
     setFilters(Array.isArray(c?.filters) ? (c!.filters as FilterSpec[]) : []);
     setRowHeight((c?.rowHeight as "compact" | "normal" | "tall") ?? "normal");
     setColWidths(c?.colWidths ?? {});
+    setFrozen(typeof c?.frozen === "number" ? c.frozen : 0);
+    setSelected(new Set());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view?.id]);
 
@@ -169,6 +173,37 @@ export default function DbPane({ id }: { id: number }) {
     setRows(next);
   };
 
+  const bulkDelete = async () => {
+    const ids = [...selected];
+    if (ids.length === 0) return;
+    if (!window.confirm(`删除选中的 ${ids.length} 行？`)) return;
+    await api.rowsDelete(ids);
+    setSelected(new Set());
+    await load();
+  };
+
+  const bulkSet = async () => {
+    const ids = [...selected];
+    if (ids.length === 0) return;
+    const fieldName = window.prompt(
+      `把选中 ${ids.length} 行的哪个字段设为？\n可用字段：${db?.fields.map((f) => f.name).join(" / ")}`,
+      db?.fields[0]?.name ?? "",
+    );
+    const f = db?.fields.find((x) => x.name === fieldName?.trim());
+    if (!f) return;
+    let value: unknown = window.prompt(`「${f.name}」的新值（单选字段填选项名/空值填 -）`, "") ?? "";
+    if (value === "-" || value === "") value = null;
+    else if (f.type === "checkbox") value = value === "true" || value === "1";
+    else if (f.type === "number") value = Number(value);
+    else if (f.type === "select") {
+      const opt = (f.config.options ?? []).find((o) => o.name === value || o.id === value);
+      value = opt ? opt.id : null;
+    }
+    await api.rowsPatch(ids, { [String(f.id)]: value });
+    setSelected(new Set());
+    await load();
+  };
+
   const groupBy = async (fieldId: number) => {
     if (!view) return;
     await api.viewUpdate(view.id, undefined, { ...(view.config ?? {}), groupBy: fieldId });
@@ -255,6 +290,20 @@ export default function DbPane({ id }: { id: number }) {
           </button>
         </div>
       </div>
+      {selected.size > 0 && (
+        <div className="bulk-bar">
+          <span>已选 {selected.size} 行</span>
+          <button className="small" onClick={bulkSet}>
+            批量设置字段
+          </button>
+          <button className="small danger" onClick={bulkDelete}>
+            批量删除
+          </button>
+          <button className="small" onClick={() => setSelected(new Set())}>
+            取消选择
+          </button>
+        </div>
+      )}
       <DbToolbar
         fields={db.fields}
         view={view}
@@ -279,6 +328,28 @@ export default function DbPane({ id }: { id: number }) {
         onRowHeight={async (h) => {
           setRowHeight(h);
           await saveViewConfig({ rowHeight: h });
+        }}
+        frozen={frozen}
+        onFreeze={async (n) => {
+          setFrozen(n);
+          await saveViewConfig({ frozen: n });
+        }}
+        onConvertField={async (fid, ty) => {
+          if (!db) return;
+          const f = db.fields.find((x) => x.id === fid);
+          if (!f || f.type === ty) return;
+          if (
+            !window.confirm(
+              `把字段「${f.name}」从 ${f.type} 转成 ${ty}？\n可转换的值会保留，不能转换的会清空（如文本转数字遇到非数字）。`,
+            )
+          )
+            return;
+          try {
+            await api.fieldConvert(fid, ty as FieldType);
+            await load();
+          } catch (e) {
+            window.alert(String(e));
+          }
         }}
         onRenameView={async (name) => {
           if (!view) return;
@@ -334,6 +405,9 @@ export default function DbPane({ id }: { id: number }) {
             rows={sortedRows}
             rowHeight={rowHeight}
             colWidths={colWidths}
+            frozen={frozen}
+            selected={selected}
+            onSelect={setSelected}
             onResizeColumn={(fid, w) => {
               const next = { ...colWidths, [String(fid)]: w };
               setColWidths(next);

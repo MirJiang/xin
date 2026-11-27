@@ -96,6 +96,7 @@ export interface DbView {
     filters?: { fieldId: number; op: string; value?: string }[];
     colWidths?: Record<string, number>;
     rowHeight?: "compact" | "normal" | "tall";
+    frozen?: number;
   };
   sort: number;
 }
@@ -208,6 +209,10 @@ export const api = {
     call<DbField>("field_update", { id, name, config }),
   fieldDelete: (id: number) => call<void>("field_delete", { id }),
   fieldMove: (id: number, delta: number) => call<DbField[]>("field_move", { id, delta }),
+  fieldConvert: (id: number, ty: FieldType) => call<DbField>("field_convert", { id, ty }),
+  rowsDelete: (ids: number[]) => call<void>("rows_delete", { ids }),
+  rowsPatch: (ids: number[], patch: Record<string, unknown>) =>
+    call<void>("rows_patch", { ids, patch }),
   rowsReorder: (dbId: number, ids: number[]) => call<DbRow[]>("rows_reorder", { dbId, ids }),
   viewUpdate: (id: number, name?: string, config?: unknown) =>
     call<DbView>("view_update", { id, name, config }),

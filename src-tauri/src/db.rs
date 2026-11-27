@@ -240,7 +240,126 @@ pub fn create_database(db: &Connection, name: &str, fields: Option<Vec<(String, 
     get_database(db, id)
 }
 
-/// Adds a view (grid/board/calendar); calendar needs a date field, board a select field.
+/// Converts a field to another type, coercing the stored values.
+/// Lossy conversions are explicit: unparsable values become empty instead of keeping junk.
+pub fn convert_field(db: &Connection, id: i64, new_type: &str) -> Result<Field, String> {
+    if !FIELD_TYPES.contains(&new_type) {
+        return Err(format!("unsupported field type: {new_type}"));
+    }
+    let field = db
+        .query_row(
+            "SELECT id,database_id,name,type,config,sort FROM db_field WHERE id=?1",
+            [id],
+            |r| row_to_field(r),
+        )
+        .map_err(|e| e.to_string())?;
+    if field.ty == new_type {
+        return Ok(field);
+    }
+    let key = id.to_string();
+    let options: Vec<String> = field
+        .config
+        .get("options")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|o| o.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut rows = list_rows(db, field.database_id)?;
+    for row in rows.iter_mut() {
+        let Some(cur) = row.data.get(&key).cloned() else { continue };
+        let text = match &cur {
+            Value::String(s) => s.clone(),
+            Value::Array(a) => a
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        };
+        let next: Value = match new_type {
+            "text" | "url" => {
+                if text.is_empty() {
+                    Value::Null
+                } else {
+                    Value::String(text)
+                }
+            }
+            "number" => match text.trim().parse::<f64>() {
+                Ok(n) => serde_json::json!(n),
+                Err(_) => Value::Null,
+            },
+            "checkbox" => Value::Bool(matches!(text.to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "done" | "已完成")),
+            "date" => {
+                let d = text.get(..10).unwrap_or("");
+                if d.len() == 10 && d.chars().nth(4) == Some('-') {
+                    Value::String(d.to_string())
+                } else {
+                    Value::Null
+                }
+            }
+            "select" => {
+                if options.contains(&text) {
+                    Value::String(text)
+                } else {
+                    Value::Null
+                }
+            }
+            "multi_select" => {
+                let parts: Vec<Value> = text
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| options.contains(s))
+                    .map(Value::String)
+                    .collect();
+                Value::Array(parts)
+            }
+            _ => Value::Null,
+        };
+        if next.is_null() {
+            row.data.as_object_mut().map(|m| m.remove(&key));
+        } else {
+            row.data.as_object_mut().map(|m| m.insert(key.clone(), next));
+        }
+    }
+    for row in rows {
+        db.execute(
+            "UPDATE db_row SET data=?1 WHERE id=?2",
+            params![row.data.to_string(), row.id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    db.execute(
+        "UPDATE db_field SET type=?1 WHERE id=?2",
+        params![new_type, id],
+    )
+    .map_err(|e| e.to_string())?;
+    db.query_row(
+        "SELECT id,database_id,name,type,config,sort FROM db_field WHERE id=?1",
+        [id],
+        |r| row_to_field(r),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Bulk delete rows by id.
+pub fn delete_rows(db: &Connection, ids: &[i64]) -> Result<(), String> {
+    for id in ids {
+        db.execute("DELETE FROM db_row WHERE id=?1", [id]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Bulk merge the same patch into many rows (e.g. set 状态 for the selection).
+pub fn patch_rows(db: &Connection, ids: &[i64], patch: &Value) -> Result<(), String> {
+    for id in ids {
+        patch_row(db, *id, patch.clone())?;
+    }
+    Ok(())
+}
 pub fn create_view(db: &Connection, database_id: i64, name: &str, ty: &str) -> Result<View, String> {
     let fields = list_fields(db, database_id)?;
     let cfg = match ty {
@@ -724,5 +843,52 @@ mod tests {
         assert_eq!(rows[0].sort, 0);
         assert_eq!(rows[1].id, a.id);
         assert_eq!(rows[1].sort, 1);
+    }
+
+    #[test]
+    fn convert_and_bulk_ops() {
+        let c = mem();
+        let db_id = list_databases(&c).unwrap()[0].id;
+        let fields = list_fields(&c, db_id).unwrap();
+        let name_f = fields.iter().find(|f| f.name == "名称").unwrap().clone();
+        let status_f = fields.iter().find(|f| f.name == "状态").unwrap().clone();
+
+        // text -> number keeps numbers, drops junk
+        let ok = create_row(&c, db_id, Some(json!({ name_f.id.to_string(): "42" }))).unwrap();
+        let bad = create_row(&c, db_id, Some(json!({ name_f.id.to_string(): "四十二" }))).unwrap();
+        let converted = convert_field(&c, name_f.id, "number").unwrap();
+        assert_eq!(converted.ty, "number");
+        let rows = list_rows(&c, db_id).unwrap();
+        let ok_row = rows.iter().find(|r| r.id == ok.id).unwrap();
+        let bad_row = rows.iter().find(|r| r.id == bad.id).unwrap();
+        assert_eq!(ok_row.data[&name_f.id.to_string()], 42.0, "numeric text converts");
+        assert!(bad_row.data.get(&name_f.id.to_string()).is_none(), "non-numeric becomes empty");
+
+        // number -> text round trip
+        convert_field(&c, name_f.id, "text").unwrap();
+        let rows = list_rows(&c, db_id).unwrap();
+        assert_eq!(rows.iter().find(|r| r.id == ok.id).unwrap().data[&name_f.id.to_string()], "42.0");
+
+        // text -> select keeps only known option ids
+        let s = create_row(&c, db_id, None).unwrap();
+        patch_row(&c, s.id, json!({ status_f.id.to_string(): "todo" })).unwrap();
+        convert_field(&c, status_f.id, "text").unwrap();
+        convert_field(&c, status_f.id, "select").unwrap();
+        let rows = list_rows(&c, db_id).unwrap();
+        let s_row = rows.iter().find(|r| r.id == s.id).unwrap();
+        let mut want = json!({});
+        want[&status_f.id.to_string()] = json!("todo");
+        assert_eq!(s_row.data, want, "select conversion keeps valid option ids");
+
+        // bulk patch + bulk delete
+        patch_rows(&c, &[ok.id, bad.id], &json!({ status_f.id.to_string(): "done" })).unwrap();
+        let rows = list_rows(&c, db_id).unwrap();
+        assert!(rows
+            .iter()
+            .filter(|r| r.id == ok.id || r.id == bad.id)
+            .all(|r| r.data[&status_f.id.to_string()] == "done"));
+        delete_rows(&c, &[ok.id, bad.id]).unwrap();
+        let left = list_rows(&c, db_id).unwrap();
+        assert!(left.iter().all(|r| r.id != ok.id && r.id != bad.id));
     }
 }

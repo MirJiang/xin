@@ -51,6 +51,9 @@ export default function DbToolbar({
   onGroupBy,
   onAddField,
   onRowHeight,
+  frozen,
+  onFreeze,
+  onConvertField,
   onRenameView,
   onDeleteView,
 }: {
@@ -68,6 +71,9 @@ export default function DbToolbar({
   onGroupBy: (fieldId: number) => void;
   onAddField: () => void;
   onRowHeight: (h: "compact" | "normal" | "tall") => void;
+  frozen: number;
+  onFreeze: (n: number) => void;
+  onConvertField: (fieldId: number, ty: string) => void;
   onRenameView: (name: string) => void;
   onDeleteView: () => void;
 }) {
@@ -145,6 +151,19 @@ export default function DbToolbar({
                 重命名
               </button>
               <span className="tb-sort-actions">
+                <button
+                  className="tb-icon"
+                  title="转换类型"
+                  onClick={() => {
+                    const ty = window.prompt(
+                      `把「${f.name}」转成什么类型？\n可选：text / number / select / multi_select / date / checkbox / url`,
+                      f.type,
+                    );
+                    if (ty && ty.trim() && ty.trim() !== f.type) onConvertField(f.id, ty.trim());
+                  }}
+                >
+                  ⇄
+                </button>
                 <button className="tb-icon" title="左移" onClick={() => onMoveField(f.id, -1)}>
                   <ChevronLeft size={13} />
                 </button>
@@ -157,7 +176,7 @@ export default function DbToolbar({
           <button className="tb-add" onClick={onAddField}>
             ＋ 新建字段
           </button>
-          <div className="tb-hint">行高：</div>
+          <div className="tb-hint">行高 / 冻结列：</div>
           <div className="tb-row tb-heights">
             {(["compact", "normal", "tall"] as const).map((h) => (
               <button
@@ -166,6 +185,18 @@ export default function DbToolbar({
                 onClick={() => onRowHeight(h)}
               >
                 {h === "compact" ? "紧凑" : h === "normal" ? "标准" : "宽松"}
+              </button>
+            ))}
+          </div>
+          <div className="tb-row tb-heights">
+            {[0, 1, 2].map((n) => (
+              <button
+                key={n}
+                className={"tb-chip" + (frozen === n ? " on" : "")}
+                title="冻结前 N 个字段列（横向滚动时固定）"
+                onClick={() => onFreeze(n)}
+              >
+                {n === 0 ? "不冻结" : `冻结 ${n} 列`}
               </button>
             ))}
           </div>

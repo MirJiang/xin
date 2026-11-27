@@ -103,6 +103,9 @@ export default function GridView({
   rowHeight = "normal",
   colWidths = {},
   onResizeColumn,
+  selected,
+  onSelect,
+  frozen = 0,
 }: {
   fields: DbField[];
   rows: DbRow[];
@@ -115,6 +118,9 @@ export default function GridView({
   rowHeight?: "compact" | "normal" | "tall";
   colWidths?: Record<string, number>;
   onResizeColumn?: (fieldId: number, width: number) => void;
+  selected?: Set<number>;
+  onSelect?: (ids: Set<number>) => void;
+  frozen?: number;
 }) {
   const [adding, setAdding] = useState<{ name: string; ty: FieldType; opts: string } | null>(null);
   const [msOpen, setMsOpen] = useState<string | null>(null);
@@ -144,6 +150,28 @@ export default function GridView({
   }, [adding]);
 
   const columns: ColumnDef<DbRow>[] = [
+    {
+      id: "__sel",
+      header: "",
+      size: 34,
+      cell: (c) => {
+        const id = c.row.original.id;
+        const on = !!selected?.has(id);
+        return (
+          <input
+            type="checkbox"
+            className="cb"
+            checked={on}
+            onChange={() => {
+              const next = new Set(selected ?? []);
+              if (on) next.delete(id);
+              else next.add(id);
+              onSelect?.(next);
+            }}
+          />
+        );
+      },
+    },
     {
       id: "__idx",
       header: "",
@@ -228,6 +256,22 @@ export default function GridView({
   const totalWidth =
     table.getTotalSize() || fields.length * 180 + 80;
 
+  // sticky (frozen) columns: selection + index + first N data columns
+  const order = ["__sel", "__idx", ...fields.map((f) => String(f.id))];
+  const widthOf = (cid: string) =>
+    cid === "__sel" ? 34 : cid === "__idx" ? 40 : live[cid] ?? colWidths[cid] ?? 180;
+  const stickyLeft = (cid: string): number | null => {
+    const i = order.indexOf(cid);
+    if (i < 0) return null;
+    // __sel(0) + __idx(1) are always pinned; `frozen` counts extra field columns after them
+    const maxFieldIdx = 1 + frozen;
+    if (!frozen || i > maxFieldIdx) return null;
+    let left = 0;
+    for (let k = 0; k < i; k++) left += widthOf(order[k]);
+    return left;
+  };
+  const isSpecial = (cid: string) => cid === "__sel" || cid === "__idx" || cid === "__del";
+
   return (
     <div className="grid-wrap">
       <div className="grid-scroll" ref={scrollRef}>
@@ -236,10 +280,21 @@ export default function GridView({
             {table.getHeaderGroups().map((hg) => (
               <tr key={hg.id}>
                 {hg.headers.map((h) => (
-                  <th key={h.id} style={{ width: h.getSize() }} className="th-resizable">
+                  <th
+                    key={h.id}
+                    style={{
+                      width: h.getSize(),
+                      ...(stickyLeft(h.column.id) != null
+                        ? { position: "sticky", left: stickyLeft(h.column.id)!, zIndex: 3, background: "#fff" }
+                        : {}),
+                    }}
+                    className={
+                      "th-resizable" + (stickyLeft(h.column.id) != null ? " th-frozen" : "")
+                    }
+                  >
                     <span className="th-wrap">
                       {flexRender(h.column.columnDef.header, h.getContext())}
-                      {h.column.id !== "__idx" && h.column.id !== "__del" && (
+                      {!isSpecial(h.column.id) && (
                         <button
                           className="icon-btn tiny th-del"
                           title="删除字段"
@@ -249,7 +304,7 @@ export default function GridView({
                         </button>
                       )}
                     </span>
-                    {h.column.id !== "__idx" && h.column.id !== "__del" && onResizeColumn && (
+                    {!isSpecial(h.column.id) && onResizeColumn && (
                       <span
                         className="th-grip"
                         title="拖动调整列宽"
@@ -292,9 +347,18 @@ export default function GridView({
             )}
             {visible.map((r) => (
               <tr key={r.id} style={{ height: ROW_H }}>
-                {r.getVisibleCells().map((cell) => (
-                  <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>
-                ))}
+                {r.getVisibleCells().map((cell) => {
+                  const sl = stickyLeft(cell.column.id);
+                  return (
+                    <td
+                      key={cell.id}
+                      style={sl != null ? { position: "sticky", left: sl, zIndex: 2, background: "#fff" } : undefined}
+                      className={sl != null ? "td-frozen" : undefined}
+                    >
+                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                    </td>
+                  );
+                })}
               </tr>
             ))}
             {padBottom > 0 && (

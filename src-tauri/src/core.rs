@@ -296,6 +296,15 @@ impl Core {
     pub fn field_delete(&self, id: i64) -> Result<(), String> {
         crate::db::delete_field(self.db()?, id)
     }
+    pub fn field_convert(&self, id: i64, ty: &str) -> Result<crate::db::Field, String> {
+        crate::db::convert_field(self.db()?, id, ty)
+    }
+    pub fn rows_delete(&self, ids: &[i64]) -> Result<(), String> {
+        crate::db::delete_rows(self.db()?, ids)
+    }
+    pub fn rows_patch(&self, ids: &[i64], patch: &Value) -> Result<(), String> {
+        crate::db::patch_rows(self.db()?, ids, patch)
+    }
     pub fn field_move(&self, id: i64, delta: i64) -> Result<Vec<crate::db::Field>, String> {
         crate::db::move_field(self.db()?, id, delta)
     }

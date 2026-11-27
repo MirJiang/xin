@@ -2084,3 +2084,34 @@ button.primary.small {
 .th-grip:hover {
   background: var(--accent-soft);
 }
+
+/* ===== P4-4: bulk bar / frozen columns ===== */
+.bulk-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 14px 0;
+  padding: 6px 11px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+.bulk-bar .small {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #fff;
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+.bulk-bar .small.danger {
+  color: #b91c1c;
+  border-color: #fecaca;
+}
+.th-frozen,
+.td-frozen {
+  box-shadow: 1px 0 0 var(--line);
+}

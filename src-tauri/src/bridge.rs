@@ -165,6 +165,26 @@ fn dispatch(
             gi(args, "id").ok_or("id required")?,
             gi(args, "delta").unwrap_or(1)
         )?)),
+        "field_convert" => Ok(json!(c.field_convert(
+            gi(args, "id").ok_or("id required")?,
+            gs(args, "ty").ok_or("ty required")?
+        )?)),
+        "rows_delete" => {
+            let ids: Vec<i64> = g(args, "ids")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                .unwrap_or_default();
+            c.rows_delete(&ids)?;
+            Ok(Value::Null)
+        }
+        "rows_patch" => {
+            let ids: Vec<i64> = g(args, "ids")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                .unwrap_or_default();
+            c.rows_patch(&ids, g(args, "patch").ok_or("patch required")?)?;
+            Ok(Value::Null)
+        }
         "rows_reorder" => {
             let ids: Vec<i64> = g(args, "ids")
                 .and_then(|v| v.as_array())
