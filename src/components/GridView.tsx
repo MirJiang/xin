@@ -100,6 +100,9 @@ export default function GridView({
   onDeleteField,
   forceAdding = false,
   onAddingDone,
+  rowHeight = "normal",
+  colWidths = {},
+  onResizeColumn,
 }: {
   fields: DbField[];
   rows: DbRow[];
@@ -109,9 +112,13 @@ export default function GridView({
   onDeleteField: (id: number) => void;
   forceAdding?: boolean;
   onAddingDone?: () => void;
+  rowHeight?: "compact" | "normal" | "tall";
+  colWidths?: Record<string, number>;
+  onResizeColumn?: (fieldId: number, width: number) => void;
 }) {
   const [adding, setAdding] = useState<{ name: string; ty: FieldType; opts: string } | null>(null);
   const [msOpen, setMsOpen] = useState<string | null>(null);
+  const [live, setLive] = useState<Record<string, number>>({});
   const addRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -151,7 +158,7 @@ export default function GridView({
           {f.name}
         </span>
       ),
-      size: f.type === "checkbox" ? 80 : 180,
+      size: live[String(f.id)] ?? colWidths[String(f.id)] ?? (f.type === "checkbox" ? 80 : 180),
       cell: (c: { row: { original: DbRow } }) => {
         const row = c.row.original;
         const v = row.data[String(f.id)];
@@ -218,15 +225,18 @@ export default function GridView({
     };
   }, []);
 
+  const totalWidth =
+    table.getTotalSize() || fields.length * 180 + 80;
+
   return (
     <div className="grid-wrap">
       <div className="grid-scroll" ref={scrollRef}>
-        <table className="grid">
+        <table className="grid" data-rh={rowHeight} style={{ width: totalWidth, tableLayout: "fixed" }}>
           <thead>
             {table.getHeaderGroups().map((hg) => (
               <tr key={hg.id}>
                 {hg.headers.map((h) => (
-                  <th key={h.id} style={{ width: h.getSize() }}>
+                  <th key={h.id} style={{ width: h.getSize() }} className="th-resizable">
                     <span className="th-wrap">
                       {flexRender(h.column.columnDef.header, h.getContext())}
                       {h.column.id !== "__idx" && h.column.id !== "__del" && (
@@ -239,6 +249,36 @@ export default function GridView({
                         </button>
                       )}
                     </span>
+                    {h.column.id !== "__idx" && h.column.id !== "__del" && onResizeColumn && (
+                      <span
+                        className="th-grip"
+                        title="拖动调整列宽"
+                        onPointerDown={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          const startX = e.clientX;
+                          const startW = h.getSize();
+                          const fid = Number(h.column.id);
+                          const move = (ev: PointerEvent) => {
+                            const w = Math.max(60, startW + (ev.clientX - startX));
+                            setLive((s) => ({ ...s, [String(fid)]: w }));
+                          };
+                          const up = (ev: PointerEvent) => {
+                            window.removeEventListener("pointermove", move);
+                            window.removeEventListener("pointerup", up);
+                            const w = Math.max(60, startW + (ev.clientX - startX));
+                            setLive((s) => {
+                              const n = { ...s };
+                              delete n[String(fid)];
+                              return n;
+                            });
+                            onResizeColumn(fid, w);
+                          };
+                          window.addEventListener("pointermove", move);
+                          window.addEventListener("pointerup", up);
+                        }}
+                      />
+                    )}
                   </th>
                 ))}
               </tr>

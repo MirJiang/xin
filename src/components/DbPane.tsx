@@ -6,8 +6,29 @@ import { useApp } from "../store";
 import GridView from "./GridView";
 import BoardView from "./BoardView";
 import CalendarView from "./CalendarView";
-import DbToolbar, { type SortSpec } from "./DbToolbar";
+import DbToolbar, { type FilterSpec, type SortSpec } from "./DbToolbar";
 import Dropdown from "./Dropdown";
+
+function matchFilter(v: unknown, op: string, value?: string): boolean {
+  const s = Array.isArray(v) ? v.join(",") : v == null ? "" : String(v);
+  const needle = (value ?? "").trim();
+  switch (op) {
+    case "contains":
+      return needle === "" || s.toLowerCase().includes(needle.toLowerCase());
+    case "not_contains":
+      return !s.toLowerCase().includes(needle.toLowerCase());
+    case "is":
+      return s === needle;
+    case "is_not":
+      return s !== needle;
+    case "empty":
+      return s === "";
+    case "not_empty":
+      return s !== "";
+    default:
+      return true;
+  }
+}
 
 function cmp(a: unknown, b: unknown): number {
   if (a == null && b == null) return 0;
@@ -24,6 +45,9 @@ export default function DbPane({ id }: { id: number }) {
   const [rows, setRows] = useState<DbRow[]>([]);
   const [hidden, setHidden] = useState<Set<number>>(new Set());
   const [sort, setSort] = useState<SortSpec | null>(null);
+  const [filters, setFilters] = useState<FilterSpec[]>([]);
+  const [rowHeight, setRowHeight] = useState<"compact" | "normal" | "tall">("normal");
+  const [colWidths, setColWidths] = useState<Record<string, number>>({});
   const [addingField, setAddingField] = useState(false);
 
   const load = useCallback(async () => {
@@ -40,21 +64,31 @@ export default function DbPane({ id }: { id: number }) {
   const isBoard = view?.type === "board";
   const isCalendar = view?.type === "calendar";
 
-  // sort lives in view.config so switching views / relaunching keeps it
+  // sort / filters / widths come from view.config so each view keeps its own
   useEffect(() => {
-    const s = view?.config?.sort;
+    const c = view?.config;
+    const s = c?.sort;
     setSort(s && typeof s.fieldId === "number" ? { fieldId: s.fieldId, desc: !!s.desc } : null);
+    setFilters(Array.isArray(c?.filters) ? (c!.filters as FilterSpec[]) : []);
+    setRowHeight((c?.rowHeight as "compact" | "normal" | "tall") ?? "normal");
+    setColWidths(c?.colWidths ?? {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view?.id]);
 
+  const saveViewConfig = async (patch: Record<string, unknown>) => {
+    if (!view) return;
+    await api.viewUpdate(view.id, undefined, { ...(view.config ?? {}), ...patch });
+    await load();
+  };
+
   const persistSort = async (s: SortSpec | null) => {
     setSort(s);
-    if (!view) return;
-    await api.viewUpdate(view.id, undefined, {
-      ...(view.config ?? {}),
-      sort: s ? { fieldId: s.fieldId, desc: s.desc } : null,
-    });
-    await load();
+    await saveViewConfig({ sort: s ? { fieldId: s.fieldId, desc: s.desc } : null });
+  };
+
+  const persistFilters = async (f: FilterSpec[]) => {
+    setFilters(f);
+    await saveViewConfig({ filters: f });
   };
 
   // hooks must run before any early return
@@ -63,11 +97,15 @@ export default function DbPane({ id }: { id: number }) {
     [db, hidden],
   );
   const sortedRows = useMemo(() => {
-    if (!sort) return rows;
+    let out = rows;
+    if (filters.length) {
+      out = out.filter((r) => filters.every((f) => matchFilter(r.data[String(f.fieldId)], f.op, f.value)));
+    }
+    if (!sort) return out;
     const key = String(sort.fieldId);
-    const arr = [...rows].sort((a, b) => cmp(a.data[key], b.data[key]));
+    const arr = [...out].sort((a, b) => cmp(a.data[key], b.data[key]));
     return sort.desc ? arr.reverse() : arr;
-  }, [rows, sort]);
+  }, [rows, sort, filters]);
 
   if (!db) return <div className="pane-empty">加载中…</div>;
 
@@ -219,10 +257,11 @@ export default function DbPane({ id }: { id: number }) {
       </div>
       <DbToolbar
         fields={db.fields}
-        views={db.views}
         view={view}
         hidden={hidden}
         sort={sort}
+        filters={filters}
+        rowHeight={rowHeight}
         onToggleField={(fid) =>
           setHidden((h) => {
             const n = new Set(h);
@@ -234,8 +273,29 @@ export default function DbPane({ id }: { id: number }) {
         onRenameField={renameField}
         onMoveField={moveField}
         onSort={persistSort}
+        onFilters={persistFilters}
         onGroupBy={groupBy}
         onAddField={() => setAddingField(true)}
+        onRowHeight={async (h) => {
+          setRowHeight(h);
+          await saveViewConfig({ rowHeight: h });
+        }}
+        onRenameView={async (name) => {
+          if (!view) return;
+          await api.viewUpdate(view.id, name, undefined);
+          await load();
+        }}
+        onDeleteView={async () => {
+          if (!view) return;
+          if (!window.confirm(`删除视图「${view.name}」？`)) return;
+          try {
+            await api.viewDelete(view.id);
+            set({ selViewId: null });
+            await load();
+          } catch (e) {
+            window.alert(String(e));
+          }
+        }}
       />
       <div className="db-body">
         {isCalendar ? (
@@ -272,6 +332,13 @@ export default function DbPane({ id }: { id: number }) {
           <GridView
             fields={visibleFields}
             rows={sortedRows}
+            rowHeight={rowHeight}
+            colWidths={colWidths}
+            onResizeColumn={(fid, w) => {
+              const next = { ...colWidths, [String(fid)]: w };
+              setColWidths(next);
+              void saveViewConfig({ colWidths: next });
+            }}
             onPatch={patch}
             onAddRow={() => addRow()}
             onAddField={addField}

@@ -86,6 +86,10 @@ fn dispatch(
             gs(args, "name").ok_or("name required")?,
             gs(args, "ty").ok_or("ty required")?
         )?)),
+        "view_delete" => {
+            c.view_delete(gi(args, "id").ok_or("id required")?)?;
+            Ok(Value::Null)
+        }
         "mcp_pending_list" => Ok(json!(c.mcp_pending_list()?)),
         "due_tasks" => Ok(json!(c.due_tasks()?)),
         "chat_session_open" => Ok(c.chat_session_open(gi(args, "pageId"))?),

@@ -442,8 +442,7 @@ pub fn list_views(db: &Connection, database_id: i64) -> Result<Vec<View>, String
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
 
-pub fn update_view(db: &Connection, id: i64, name: Option<&str>, config: Option<Value>) -> Result<View, String> {
-    if let Some(n) = name {
+pub fn update_view(db: &Connection, id: i64, name: Option<&str>, config: Option<Value>) -> Result<View, String> {    if let Some(n) = name {
         db.execute("UPDATE db_view SET name=?1 WHERE id=?2", params![n, id]).map_err(|e| e.to_string())?;
     }
     if let Some(c) = config {
@@ -560,6 +559,21 @@ pub fn reorder_rows(db: &Connection, database_id: i64, ids: &[i64]) -> Result<Ve
 
 pub fn delete_row(db: &Connection, id: i64) -> Result<(), String> {
     db.execute("DELETE FROM db_row WHERE id=?1", [id]).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Removes a view (never the last one, so a database always stays openable).
+pub fn delete_view(db: &Connection, id: i64) -> Result<(), String> {
+    let db_id: i64 = db
+        .query_row("SELECT database_id FROM db_view WHERE id=?1", [id], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let n: i64 = db
+        .query_row("SELECT COUNT(1) FROM db_view WHERE database_id=?1", [db_id], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if n <= 1 {
+        return Err("至少保留一个视图".into());
+    }
+    db.execute("DELETE FROM db_view WHERE id=?1", [id]).map_err(|e| e.to_string())?;
     Ok(())
 }
 

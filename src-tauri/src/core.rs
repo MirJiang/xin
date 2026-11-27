@@ -308,6 +308,9 @@ impl Core {
     pub fn view_create(&self, db_id: i64, name: &str, ty: &str) -> Result<crate::db::View, String> {
         crate::db::create_view(self.db()?, db_id, name, ty)
     }
+    pub fn view_delete(&self, id: i64) -> Result<(), String> {
+        crate::db::delete_view(self.db()?, id)
+    }
     pub fn row_list(&self, db_id: i64) -> Result<Vec<crate::db::Row>, String> {
         crate::db::list_rows(self.db()?, db_id)
     }

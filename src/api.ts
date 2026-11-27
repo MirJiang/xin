@@ -93,6 +93,9 @@ export interface DbView {
     dateField?: number;
     sort?: { fieldId: number; desc: boolean };
     calendarMode?: "month" | "week";
+    filters?: { fieldId: number; op: string; value?: string }[];
+    colWidths?: Record<string, number>;
+    rowHeight?: "compact" | "normal" | "tall";
   };
   sort: number;
 }
@@ -235,6 +238,7 @@ export const api = {
   // views + sync (P3)
   viewCreate: (dbId: number, name: string, ty: "grid" | "board" | "calendar") =>
     call<DbView>("view_create", { dbId, name, ty }),
+  viewDelete: (id: number) => call<void>("view_delete", { id }),
   syncStatus: () => call<SyncStatus>("sync_status"),
   syncInit: () => call<SyncStatus>("sync_init"),
   syncSetRemote: (url: string) => call<SyncStatus>("sync_set_remote", { url }),

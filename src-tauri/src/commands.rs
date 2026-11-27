@@ -165,6 +165,11 @@ pub fn view_create(ctx: Ctx, db_id: i64, name: String, ty: String) -> Result<cra
 // ---------- reminders ----------
 
 #[tauri::command]
+pub fn view_delete(ctx: Ctx, id: i64) -> Result<(), String> {
+    lock(&ctx)?.view_delete(id)
+}
+
+#[tauri::command]
 pub fn due_tasks(ctx: Ctx) -> Result<Vec<Value>, String> {
     lock(&ctx)?.due_tasks()
 }
@@ -408,7 +413,7 @@ pub fn all() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         page_purge, page_set_icon, page_set_favorite, db_set_favorite,
         trash_list, trash_restore, trash_purge, favorites_list,
         sync_status, sync_init, sync_set_remote, sync_commit, sync_pull, sync_push,
-        view_create,
+        view_create, view_delete,
         mcp_pending_list, mcp_pending_reject, mcp_pending_approve,
         chat_session_open, chat_session_get, chat_append, chat_sessions, chat_new_session, chat_clear,
         due_tasks,

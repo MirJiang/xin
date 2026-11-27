@@ -2006,3 +2006,81 @@ button.primary.small {
   border-color: #f97316;
   color: #c2410c;
 }
+
+/* ===== P4-3: filters / column resize / row height ===== */
+.tb-pop.wide {
+  min-width: 340px;
+}
+.tb-filter-add {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  padding: 6px 4px 2px;
+  flex-wrap: wrap;
+}
+.tb-filter-add select,
+.tb-filter-add input {
+  font-size: 12px;
+  padding: 4px 6px;
+  max-width: 110px;
+}
+.tb-chip {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 3px 9px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.tb-chip.on {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.tb-heights {
+  gap: 5px;
+}
+.th-resizable {
+  position: relative;
+}
+.th-grip {
+  position: absolute;
+  right: -3px;
+  top: 0;
+  width: 7px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 2;
+}
+.th-grip:hover {
+  background: var(--accent-soft);
+}
+.grid[data-rh="compact"] td {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.grid[data-rh="tall"] td {
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+/* exact column widths: fixed layout + explicit table width */
+.grid {
+  table-layout: fixed;
+}
+.grid th,
+.grid td {
+  overflow: hidden;
+}
+
+/* grip must stay hittable: th clips text but not the resize handle */
+.grid th {
+  overflow: visible;
+}
+.th-grip {
+  right: 0;
+  width: 6px;
+  background: transparent;
+}
+.th-grip:hover {
+  background: var(--accent-soft);
+}

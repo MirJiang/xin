@@ -1,5 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowDownAZ, ArrowUpAZ, Check, ChevronLeft, ChevronRight, Columns3, ListFilter, Settings2 } from "lucide-react";
+import {
+  ArrowDownAZ,
+  ArrowUpAZ,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Columns3,
+  Filter,
+  ListFilter,
+  Settings2,
+  Trash2,
+} from "lucide-react";
 import type { DbField, DbView } from "../api";
 import { typeMeta } from "./GridView";
 
@@ -8,33 +19,60 @@ export interface SortSpec {
   desc: boolean;
 }
 
-/** Database view toolbar (AppFlowy: fields / sort / group controls above the view). */
+export type FilterOp = "contains" | "not_contains" | "is" | "is_not" | "empty" | "not_empty";
+export interface FilterSpec {
+  fieldId: number;
+  op: FilterOp;
+  value?: string;
+}
+
+export const FILTER_LABEL: Record<FilterOp, string> = {
+  contains: "包含",
+  not_contains: "不包含",
+  is: "等于",
+  is_not: "不等于",
+  empty: "为空",
+  not_empty: "不为空",
+};
+
+/** Database view toolbar (AppFlowy: fields / sort / filter / group controls above the view). */
 export default function DbToolbar({
   fields,
-  views,
   view,
   hidden,
   sort,
+  filters,
+  rowHeight,
   onToggleField,
   onRenameField,
   onMoveField,
   onSort,
+  onFilters,
   onGroupBy,
   onAddField,
+  onRowHeight,
+  onRenameView,
+  onDeleteView,
 }: {
   fields: DbField[];
-  views: DbView[];
   view: DbView | undefined;
   hidden: Set<number>;
   sort: SortSpec | null;
+  filters: FilterSpec[];
+  rowHeight: "compact" | "normal" | "tall";
   onToggleField: (id: number) => void;
   onRenameField: (id: number, name: string) => void;
   onMoveField: (id: number, delta: number) => void;
   onSort: (s: SortSpec | null) => void;
+  onFilters: (f: FilterSpec[]) => void;
   onGroupBy: (fieldId: number) => void;
   onAddField: () => void;
+  onRowHeight: (h: "compact" | "normal" | "tall") => void;
+  onRenameView: (name: string) => void;
+  onDeleteView: () => void;
 }) {
-  const [open, setOpen] = useState<"fields" | "sort" | "group" | null>(null);
+  const [open, setOpen] = useState<"fields" | "sort" | "filter" | "group" | "view" | null>(null);
+  const [draft, setDraft] = useState<FilterSpec | null>(null);
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -64,6 +102,12 @@ export default function DbToolbar({
         >
           <ListFilter size={14} /> 排序{sortField ? ` · ${sortField.name}${sort?.desc ? " ↓" : " ↑"}` : ""}
         </button>
+        <button
+          className={"tb-btn" + (filters.length ? " on" : "") + (open === "filter" ? " on" : "")}
+          onClick={() => setOpen(open === "filter" ? null : "filter")}
+        >
+          <Filter size={14} /> 筛选{filters.length ? ` · ${filters.length}` : ""}
+        </button>
         {view?.type === "board" && (
           <button
             className={"tb-btn" + (open === "group" ? " on" : "")}
@@ -72,6 +116,12 @@ export default function DbToolbar({
             <Settings2 size={14} /> 分组
           </button>
         )}
+        <button
+          className={"tb-btn" + (open === "view" ? " on" : "")}
+          onClick={() => setOpen(open === "view" ? null : "view")}
+        >
+          视图：{view?.name ?? "—"}
+        </button>
       </div>
 
       {open === "fields" && (
@@ -79,11 +129,7 @@ export default function DbToolbar({
           {fields.map((f) => (
             <div key={f.id} className="tb-row">
               <label className="tb-check">
-                <input
-                  type="checkbox"
-                  checked={!hidden.has(f.id)}
-                  onChange={() => onToggleField(f.id)}
-                />
+                <input type="checkbox" checked={!hidden.has(f.id)} onChange={() => onToggleField(f.id)} />
                 <span className="tb-fname">
                   {typeMeta(f.type).icon}
                   {f.name}
@@ -111,19 +157,25 @@ export default function DbToolbar({
           <button className="tb-add" onClick={onAddField}>
             ＋ 新建字段
           </button>
+          <div className="tb-hint">行高：</div>
+          <div className="tb-row tb-heights">
+            {(["compact", "normal", "tall"] as const).map((h) => (
+              <button
+                key={h}
+                className={"tb-chip" + (rowHeight === h ? " on" : "")}
+                onClick={() => onRowHeight(h)}
+              >
+                {h === "compact" ? "紧凑" : h === "normal" ? "标准" : "宽松"}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
       {open === "sort" && (
         <div className="tb-pop">
           {sort && (
-            <button
-              className="tb-row tb-clear"
-              onClick={() => {
-                onSort(null);
-                setOpen(null);
-              }}
-            >
+            <button className="tb-row tb-clear" onClick={() => onSort(null)}>
               清除排序
             </button>
           )}
@@ -137,26 +189,101 @@ export default function DbToolbar({
                 <button
                   className={"tb-icon" + (sort?.fieldId === f.id && !sort.desc ? " on" : "")}
                   title="升序"
-                  onClick={() => {
-                    onSort({ fieldId: f.id, desc: false });
-                    setOpen(null);
-                  }}
+                  onClick={() => onSort({ fieldId: f.id, desc: false })}
                 >
                   <ArrowUpAZ size={14} />
                 </button>
                 <button
                   className={"tb-icon" + (sort?.fieldId === f.id && sort.desc ? " on" : "")}
                   title="降序"
-                  onClick={() => {
-                    onSort({ fieldId: f.id, desc: true });
-                    setOpen(null);
-                  }}
+                  onClick={() => onSort({ fieldId: f.id, desc: true })}
                 >
                   <ArrowDownAZ size={14} />
                 </button>
               </span>
             </div>
           ))}
+        </div>
+      )}
+
+      {open === "filter" && (
+        <div className="tb-pop wide">
+          {filters.map((flt, i) => {
+            const f = fields.find((x) => x.id === flt.fieldId);
+            return (
+              <div key={i} className="tb-row">
+                <span className="tb-fname">
+                  {f ? typeMeta(f.type).icon : null}
+                  {f?.name ?? "?"} {FILTER_LABEL[flt.op]}
+                  {flt.value ? `「${flt.value}」` : ""}
+                </span>
+                <button
+                  className="tb-icon"
+                  title="删除条件"
+                  onClick={() => onFilters(filters.filter((_, j) => j !== i))}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            );
+          })}
+          {draft ? (
+            <div className="tb-filter-add">
+              <select
+                value={draft.fieldId}
+                onChange={(e) => setDraft({ ...draft, fieldId: Number(e.target.value) })}
+              >
+                {fields.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={draft.op}
+                onChange={(e) => setDraft({ ...draft, op: e.target.value as FilterOp })}
+              >
+                {(Object.keys(FILTER_LABEL) as FilterOp[]).map((op) => (
+                  <option key={op} value={op}>
+                    {FILTER_LABEL[op]}
+                  </option>
+                ))}
+              </select>
+              {draft.op !== "empty" && draft.op !== "not_empty" && (
+                <input
+                  placeholder="值"
+                  value={draft.value ?? ""}
+                  onChange={(e) => setDraft({ ...draft, value: e.target.value })}
+                />
+              )}
+              <button
+                className="tb-chip on"
+                onClick={() => {
+                  onFilters([...filters, draft]);
+                  setDraft(null);
+                }}
+              >
+                添加
+              </button>
+              <button className="tb-chip" onClick={() => setDraft(null)}>
+                取消
+              </button>
+            </div>
+          ) : (
+            <button
+              className="tb-add"
+              onClick={() => {
+                const f = fields[0];
+                if (!f) return;
+                setDraft({ fieldId: f.id, op: f.type === "text" ? "contains" : "is", value: "" });
+              }}
+            >
+              ＋ 添加筛选条件
+            </button>
+          )}
+          <div className="tb-hint">
+            示例：{fields[0] ? `${fields[0].name} 包含 …` : "选字段"}；筛选会随视图保存。
+          </div>
         </div>
       )}
 
@@ -179,7 +306,28 @@ export default function DbToolbar({
               {view?.config?.groupBy === f.id && <Check size={14} className="tb-ok" />}
             </button>
           ))}
-          <div className="tb-hint">视图：{views.map((v) => v.name).join(" / ")}</div>
+        </div>
+      )}
+
+      {open === "view" && (
+        <div className="tb-pop">
+          <button
+            className="tb-row tb-choice"
+            onClick={() => {
+              const next = window.prompt("视图名", view?.name ?? "");
+              if (next && next.trim()) onRenameView(next.trim());
+              setOpen(null);
+            }}
+          >
+            重命名当前视图
+          </button>
+          <button className="tb-row tb-clear" onClick={onDeleteView}>
+            删除当前视图
+          </button>
+          <div className="tb-hint">
+            当前类型：
+            {view?.type === "board" ? "看板" : view?.type === "calendar" ? "日历" : "表格"}
+          </div>
         </div>
       )}
     </div>
