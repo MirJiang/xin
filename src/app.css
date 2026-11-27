@@ -1959,3 +1959,50 @@ button.primary.small {
   line-height: 1.4;
   cursor: pointer;
 }
+
+/* ===== reminders (due banner) ===== */
+.due-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 14px 0;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  font-size: 12.5px;
+  color: #9a3412;
+  flex: 0 0 auto;
+}
+.due-ico {
+  margin-top: 1px;
+  flex: 0 0 auto;
+}
+.due-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.due-over {
+  color: #b91c1c;
+}
+.due-list {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: 8px;
+}
+.due-item {
+  border-radius: 6px;
+  padding: 1px 7px;
+  background: #fff;
+  border: 1px solid #fed7aa;
+  color: #9a3412;
+  font-size: 11.5px;
+}
+.due-item:hover {
+  border-color: #f97316;
+  color: #c2410c;
+}

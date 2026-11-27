@@ -954,6 +954,95 @@ impl Core {
         Ok(())
     }
 
+    // ---------- reminders (P3 提醒/通知) ----------
+
+    /// Tasks due today or overdue (not completed), across every database that has a date field.
+    pub fn due_tasks(&self) -> Result<Vec<Value>, String> {
+        let db = self.db()?;
+        let today = {
+            // local date as yyyy-mm-dd (workspace timestamps are unix seconds)
+            let now = now();
+            let days = now / 86_400;
+            // Best-effort civil date conversion (UTC-based; good enough for reminders).
+            let mut z = days + 719_468;
+            let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+            let doe = z - era * 146_097;
+            let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+            let y = yoe + era * 400;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            let mp = (5 * doy + 2) / 153;
+            let d = doy - (153 * mp + 2) / 5 + 1;
+            let m = if mp < 10 { mp + 3 } else { mp - 9 };
+            let y = if m <= 2 { y + 1 } else { y };
+            z = 0;
+            let _ = z;
+            format!("{y:04}-{m:02}-{d:02}")
+        };
+        let dbs: Vec<(i64, String)> = {
+            let mut st = db
+                .prepare("SELECT id,name FROM db_meta WHERE deleted_at IS NULL")
+                .map_err(|e| e.to_string())?;
+            let rows = st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<(i64, String)>, _>>()
+                .map_err(|e| e.to_string())?;
+            rows
+        };
+        let mut out = Vec::new();
+        for (db_id, db_name) in dbs {
+            let fields = crate::db::list_fields(db, db_id)?;
+            let Some(date_field) = fields.iter().find(|f| f.ty == "date") else {
+                continue;
+            };
+            let title_field = fields
+                .iter()
+                .find(|f| f.ty == "text")
+                .map(|f| f.id)
+                .unwrap_or(0);
+            let done_field = fields
+                .iter()
+                .find(|f| f.ty == "checkbox")
+                .map(|f| f.id.to_string());
+            let status_field = fields
+                .iter()
+                .find(|f| f.ty == "select")
+                .map(|f| f.id.to_string());
+            for row in crate::db::list_rows(db, db_id)? {
+                let Some(date) = row.data.get(&date_field.id.to_string()).and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let date = &date[..date.len().min(10)];
+                if date > today.as_str() {
+                    continue; // future
+                }
+                let done = done_field
+                    .as_ref()
+                    .and_then(|k| row.data.get(k.as_str()))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                    || status_field
+                        .as_ref()
+                        .and_then(|k| row.data.get(k.as_str()))
+                        .and_then(|v| v.as_str())
+                        == Some("done");
+                if done {
+                    continue;
+                }
+                out.push(serde_json::json!({
+                    "database": db_name,
+                    "database_id": db_id,
+                    "row_id": row.id,
+                    "title": row.data.get(&title_field.to_string()).and_then(|v| v.as_str()).unwrap_or("未命名"),
+                    "date": date,
+                    "overdue": date < today.as_str(),
+                }));
+            }
+        }
+        out.sort_by(|a, b| a["date"].as_str().cmp(&b["date"].as_str()));
+        Ok(out)
+    }
+
     // ---------- sync (git) ----------
 
     pub fn sync_status(&self) -> Result<crate::sync::SyncStatus, String> {

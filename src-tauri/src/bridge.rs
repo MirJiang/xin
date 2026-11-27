@@ -87,6 +87,7 @@ fn dispatch(
             gs(args, "ty").ok_or("ty required")?
         )?)),
         "mcp_pending_list" => Ok(json!(c.mcp_pending_list()?)),
+        "due_tasks" => Ok(json!(c.due_tasks()?)),
         "chat_session_open" => Ok(c.chat_session_open(gi(args, "pageId"))?),
         "chat_session_get" => Ok(c.chat_session_get(gi(args, "id").ok_or("id required")?)?),
         "chat_append" => {

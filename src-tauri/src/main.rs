@@ -27,6 +27,7 @@ fn main() {
         return;
     }
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .manage(Mutex::new(core::Core::load()))
         .invoke_handler(commands::all())
         .run(tauri::generate_context!())

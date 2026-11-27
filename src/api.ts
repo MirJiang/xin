@@ -258,4 +258,10 @@ export const api = {
     call<{ id: number; page_id: number | null; title: string; mtime: number }[]>("chat_sessions"),
   chatNewSession: (pageId: number | null) => call<number>("chat_new_session", { pageId }),
   chatClear: (sessionId: number) => call<void>("chat_clear", { sessionId }),
+
+  // reminders
+  dueTasks: () =>
+    call<
+      { database: string; database_id: number; row_id: number; title: string; date: string; overdue: boolean }[]
+    >("due_tasks"),
 };

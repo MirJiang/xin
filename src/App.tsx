@@ -11,6 +11,7 @@ import TrashPane from "./components/TrashPane";
 import AiPanel from "./components/AiPanel";
 import SettingsModal from "./components/SettingsModal";
 import DbPane from "./components/DbPane";
+import DueBanner from "./components/DueBanner";
 import "@blocknote/mantine/style.css";
 import "@blocknote/core/fonts/inter.css";
 
@@ -124,6 +125,7 @@ function Shell() {
               onKeyDown={(e) => e.key === "Enter" && doSearch()}
             />
           </div>
+          <DueBanner onOpen={openDb} />
           <div className="content">
             {view === "trash" ? (
               <TrashPane onChanged={refresh} />

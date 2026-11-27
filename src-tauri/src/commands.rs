@@ -162,6 +162,13 @@ pub fn view_create(ctx: Ctx, db_id: i64, name: String, ty: String) -> Result<cra
     lock(&ctx)?.view_create(db_id, &name, &ty)
 }
 
+// ---------- reminders ----------
+
+#[tauri::command]
+pub fn due_tasks(ctx: Ctx) -> Result<Vec<Value>, String> {
+    lock(&ctx)?.due_tasks()
+}
+
 // ---------- AI chat history ----------
 
 #[tauri::command]
@@ -404,6 +411,7 @@ pub fn all() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         view_create,
         mcp_pending_list, mcp_pending_reject, mcp_pending_approve,
         chat_session_open, chat_session_get, chat_append, chat_sessions, chat_new_session, chat_clear,
+        due_tasks,
         search_query, search_reindex,
         db_list, db_create, db_rename, db_delete, db_load,
         field_create, field_update, field_delete, field_move, view_update,

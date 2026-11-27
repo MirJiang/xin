@@ -17,6 +17,7 @@ tantivy = "0.24"
 reqwest = { version = "0.12", features = ["json", "stream"] }
 futures-util = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread"] }
+tauri-plugin-notification = "2.8.1"
 
 [profile.release]
 codegen-units = 1
