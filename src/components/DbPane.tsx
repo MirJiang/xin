@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Plus, Table2, KanbanSquare, CalendarDays, Trash2 } from "lucide-react";
+import { CalendarDays, Copy, Eraser, KanbanSquare, Plus, Star, Table2, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { Database, DbField, DbRow, FieldType } from "../api";
 import { useApp } from "../store";
@@ -9,6 +9,7 @@ import CalendarView from "./CalendarView";
 import DbToolbar, { type FilterSpec, type SortSpec } from "./DbToolbar";
 import Dropdown from "./Dropdown";
 import { alertDialog, confirmDialog, promptDialog } from "../confirm";
+import { ctxSep, openContextMenu, type CtxEntry } from "../contextmenu";
 
 function matchFilter(v: unknown, op: string, value?: string): boolean {
   const s = Array.isArray(v) ? v.join(",") : v == null ? "" : String(v);
@@ -62,6 +63,12 @@ export default function DbPane({ id }: { id: number }) {
   useEffect(() => {
     load();
   }, [load]);
+
+  const toggleFav = async () => {
+    if (!db) return;
+    await api.dbSetFavorite(db.id, !db.favorite);
+    await load();
+  };
 
   const view = db?.views.find((v) => v.id === selViewId) ?? db?.views[0];
   const isBoard = view?.type === "board";
@@ -212,10 +219,70 @@ export default function DbPane({ id }: { id: number }) {
   };
 
   const deleteDb = async () => {
-    if (!(await confirmDialog(`把数据库「${db.name}」移到回收站？（可在回收站还原）`))) return;
+    if (!(await confirmDialog(`删除数据库「${db.name}」？其所有行与视图一并删除，不可恢复。`))) return;
     await api.dbDelete(id);
     const s = useApp.getState();
     s.set({ selDb: null, dbs: s.dbs.filter((x) => x.id !== id) });
+  };
+
+  // ---------- right-click menu for a row / card ----------
+
+  const rowMenu = (row: DbRow, kind: "grid" | "board"): CtxEntry[] => {
+    const duplicate = async () => {
+      await api.rowCreate(id, row.data);
+      await load();
+    };
+    const insertBelow = async () => {
+      await api.rowCreate(id, {});
+      await load();
+    };
+    const insertAbove = async () => {
+      const fresh = await api.rowCreate(id, {});
+      const ids = rows.map((x) => x.id);
+      const at = ids.indexOf(row.id);
+      const next = [...ids.slice(0, at), fresh.id, ...ids.slice(at)];
+      setRows(await api.rowsReorder(id, next));
+    };
+    const clear = async () => {
+      if (!(await confirmDialog("清空该行所有字段？"))) return;
+      const patch: Record<string, unknown> = {};
+      for (const f of db.fields) patch[String(f.id)] = null;
+      await api.rowsPatch([row.id], patch);
+      await load();
+    };
+    const remove = async () => {
+      if (!(await confirmDialog(kind === "board" ? "删除该卡片？不可恢复。" : "删除该行？不可恢复。"))) return;
+      await api.rowDelete(row.id);
+      setRows((rs) => rs.filter((r) => r.id !== row.id));
+      await load();
+    };
+    const title = String(
+      row.data[String((db.fields.find((f) => f.type === "text") ?? db.fields[0])?.id)] ?? "",
+    ).trim();
+    const noun = kind === "board" ? "卡片" : "此行";
+    return [
+      {
+        key: "dup",
+        label: title ? `复制「${title}」` : `复制${noun}`,
+        icon: <Copy size={13} />,
+        onSelect: duplicate,
+      },
+      ...(kind === "grid"
+        ? ([
+            { key: "ins-above", label: "在上方插入空行", icon: <Plus size={13} />, onSelect: insertAbove },
+            { key: "ins-below", label: "在下方插入空行", icon: <Plus size={13} />, onSelect: insertBelow },
+          ] as CtxEntry[])
+        : []),
+      ctxSep,
+      { key: "clear", label: kind === "board" ? "清空卡片" : "清空此行", icon: <Eraser size={13} />, onSelect: clear },
+      {
+        key: "del",
+        label: kind === "board" ? "删除卡片" : "删除此行",
+        icon: <Trash2 size={13} />,
+        danger: true,
+        onSelect: remove,
+      },
+    ];
   };
 
   return (
@@ -283,6 +350,13 @@ export default function DbPane({ id }: { id: number }) {
               ]}
             />
           </div>
+          <button
+            className={"icon-btn" + (db.favorite ? " on" : "")}
+            title={db.favorite ? "取消收藏" : "收藏"}
+            onClick={() => void toggleFav()}
+          >
+            <Star size={16} fill={db.favorite ? "currentColor" : "none"} />
+          </button>
           <button className="icon-btn" title="新建行" onClick={() => addRow()}>
             <Plus size={16} />
           </button>
@@ -368,6 +442,16 @@ export default function DbPane({ id }: { id: number }) {
             await alertDialog(String(e));
           }
         }}
+        onExport={async (format) => {
+          if (!db) return;
+          try {
+            const r = await api.dbExport(db.id, format);
+            await alertDialog(`已导出 ${r.rows} 行到：\n${r.path}`);
+          } catch (e) {
+            if (String(e).includes("已取消")) return;
+            await alertDialog(String(e));
+          }
+        }}
       />
       <div className="db-body">
         {isCalendar ? (
@@ -420,6 +504,7 @@ export default function DbPane({ id }: { id: number }) {
             onAddRow={addRow}
             onOpenRow={() => {}}
             onReorder={reorder}
+            onCardContext={(row, e) => openContextMenu(e, rowMenu(row, "board"))}
           />
         ) : (
           <GridView
@@ -441,6 +526,11 @@ export default function DbPane({ id }: { id: number }) {
             onDeleteField={deleteField}
             forceAdding={addingField}
             onAddingDone={() => setAddingField(false)}
+            onRowContext={(row, e) => openContextMenu(e, rowMenu(row, "grid"))}
+            onDeleteRow={async (rowId) => {
+              await api.rowDelete(rowId);
+              await load();
+            }}
           />
         )}
       </div>

@@ -79,6 +79,7 @@ const assert = (c, m) => {
   assert(fs.existsSync(path.join(WS, ".gitignore")), ".gitignore written (excludes search index)");
   const ignore = fs.readFileSync(path.join(WS, ".gitignore"), "utf8");
   assert(ignore.includes(".app/search-index/"), ".gitignore excludes .app/search-index/");
+  assert(ignore.includes(".app/index.sqlite-wal") && ignore.includes(".app/index.sqlite-shm"), ".gitignore excludes SQLite WAL side files");
 
   st = await post("sync_set_remote", { url: REMOTE });
   assert(st.remote === REMOTE, "remote set");

@@ -1,8 +1,8 @@
 //! Dev/web bridge: `xin.exe --bridge [port]` serves the same core over HTTP so the
 //! frontend can run in a plain browser (CDP-testable) without Tauri IPC.
 //! POST /cmd/<name> {args} -> {ok, value|error}; GET /events -> SSE (ai-delta/ai-done).
-use crate::ai::{self, Msg};
-use crate::core::Core;
+use xin_core::ai::{self, Msg};
+use xin_core::core::Core;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -37,7 +37,7 @@ fn dispatch(
     match name {
         "workspace_get" => Ok(json!({
             "path": c.cfg.workspace,
-            "default": crate::core::default_workspace().to_string_lossy(),
+            "default": xin_core::core::default_workspace().to_string_lossy(),
             "missing": c.missing_ws
         })),
         "workspace_open" | "workspace_create" => {
@@ -55,7 +55,6 @@ fn dispatch(
         "page_rename" => Ok(json!(c.page_rename(gi(args, "id").ok_or("id required")?, gs(args, "title").ok_or("title required")?)?)),
         "page_move" => Ok(json!(c.page_move(gi(args, "id").ok_or("id required")?, gi(args, "folderId"))?)),
         "page_delete" => { c.page_delete(gi(args, "id").ok_or("id required")?)?; Ok(Value::Null) }
-        "page_purge" => { c.page_purge(gi(args, "id").ok_or("id required")?)?; Ok(Value::Null) }
         "page_set_icon" => Ok(json!(c.page_set_icon(
             gi(args, "id").ok_or("id required")?,
             gs(args, "icon")
@@ -91,15 +90,6 @@ fn dispatch(
             )?;
             Ok(Value::Null)
         }
-        "trash_list" => Ok(json!(c.trash_list()?)),
-        "trash_restore" => {
-            c.trash_restore(gs(args, "kind").ok_or("kind required")?, gi(args, "id").ok_or("id required")?)?;
-            Ok(Value::Null)
-        }
-        "trash_purge" => {
-            c.trash_purge(gs(args, "kind").ok_or("kind required")?, gi(args, "id").ok_or("id required")?)?;
-            Ok(Value::Null)
-        }
         "favorites_list" => Ok(json!(c.favorites()?)),
         "view_create" => Ok(json!(c.view_create(
             gi(args, "dbId").ok_or("dbId required")?,
@@ -110,12 +100,106 @@ fn dispatch(
             c.view_delete(gi(args, "id").ok_or("id required")?)?;
             Ok(Value::Null)
         }
-        "mcp_pending_list" => Ok(json!(c.mcp_pending_list()?)),
         "attach_save" => Ok(json!(c.attach_save(
             gs(args, "filename").unwrap_or("file"),
             gs(args, "data").ok_or("data required")?
         )?)),
         "attach_path" => Ok(json!(c.attach_path(gs(args, "rel").ok_or("rel required")?)?)),
+        "ext_adopt" => {
+            let paths: Vec<String> =
+                serde_json::from_value(g(args, "paths").cloned().unwrap_or_else(|| json!([])))
+                    .unwrap_or_default();
+            Ok(json!(c.ext_adopt(&paths)?))
+        }
+        "ext_list" => Ok(json!(c.ext_list()?)),
+        "ext_meta" => Ok(json!(c.ext_meta(gi(args, "id").ok_or("id required")?)?)),
+        "ext_read" => Ok(json!(c.ext_read(gi(args, "id").ok_or("id required")?)?)),
+        "ext_write" => Ok(json!(c.ext_write(
+            gi(args, "id").ok_or("id required")?,
+            gs(args, "text").ok_or("text required")?,
+            gs(args, "enc"),
+            gs(args, "eol"),
+            gi(args, "expectMtime").ok_or("expectMtime required")?,
+            gs(args, "expectHash"),
+        )?)),
+        "ext_forget" => {
+            c.ext_forget(gi(args, "id").ok_or("id required")?)?;
+            Ok(Value::Null)
+        }
+        "ext_pin" => Ok(json!(c.ext_pin(
+            gi(args, "id").ok_or("id required")?,
+            g(args, "pinned").and_then(|v| v.as_bool()).unwrap_or(false),
+        )?)),
+        "ext_reveal" | "ext_open_default" => Err("bridge 模式下不启动系统窗口".into()),
+        "ext_relocate" => Ok(json!(c.ext_relocate(
+            gi(args, "id").ok_or("id required")?,
+            gs(args, "path").ok_or("path required")?,
+        )?)),        "ext_open_dialog" => Err("bridge 模式下没有系统对话框，请直接把路径传给 ext_adopt".into()),
+        "assets_info" => Ok(match xin_core::assets::current() {
+            Some((base, token)) => json!({ "base": base, "token": token }),
+            None => Value::Null,
+        }),
+        "md_to_html" => Ok(json!(xin_core::preview::md_to_html(
+            gs(args, "md").ok_or("md required")?
+        ))),
+        "csv_parse" => Ok(json!(xin_core::preview::csv_parse(
+            gs(args, "text").ok_or("text required")?,
+            5000,
+            100
+        ))),
+        "ext_highlight" => Ok(json!(xin_core::preview::highlight(
+            gs(args, "text").ok_or("text required")?,
+            gs(args, "fmt").unwrap_or("")
+        ))),
+        "ext_office_preview" => {
+            let p = c.ext_path(gi(args, "id").ok_or("id required")?)?;
+            Ok(json!(crate::commands::read_office(&p)?))
+        }
+        "tabs_save" => {
+            let tabs: Vec<xin_core::ext::OpenTab> =
+                serde_json::from_value(g(args, "tabs").cloned().unwrap_or_else(|| json!([])))
+                    .unwrap_or_default();
+            c.tabs_save(&tabs)?;
+            Ok(Value::Null)
+        }
+        "tabs_list" => Ok(json!(c.tabs_list()?)),
+        "ws_files" => Ok(json!(c.ws_files(
+            gi(args, "limit").unwrap_or(200).clamp(1, 1000) as usize
+        )?)),
+        "drop_probe" => {
+            let paths: Vec<String> = args
+                .get("paths")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            Ok(json!(xin_core::ext::probe_paths(&paths)))
+        }        "fs_recent" => Ok(json!(xin_core::watcher::recent(
+            gi(args, "since").unwrap_or(0),
+            gi(args, "max").unwrap_or(128).clamp(1, 512) as usize
+        ))),
+        "vault_pick" => Err("bridge 模式下没有系统对话框；直接调用 vault_add 传路径".into()),
+        "vault_add" => Ok(json!(c.vault_add(gs(args, "path").ok_or("path required")?)?)),
+        "vault_list" => Ok(json!(c.vault_list()?)),
+        "vault_remove" => {
+            c.vault_remove(gi(args, "id").ok_or("id required")?)?;
+            Ok(Value::Null)
+        }
+        "vault_children" => Ok(json!(c.vault_children(
+            gs(args, "path").ok_or("path required")?,
+            gi(args, "limit").unwrap_or(300).clamp(1, 2000) as usize
+        )?)),
+        "vault_delete" => {
+            c.vault_delete(gs(args, "path").ok_or("path required")?)?;
+            Ok(Value::Null)
+        }
+        "ext_delete" => {
+            c.ext_delete(gi(args, "id").ok_or("id required")?)?;
+            Ok(Value::Null)
+        }
+        "ws_delete" => {
+            c.ws_delete(gs(args, "path").ok_or("path required")?)?;
+            Ok(Value::Null)
+        }
         "due_tasks" => Ok(json!(c.due_tasks()?)),
         "chat_session_open" => Ok(c.chat_session_open(gi(args, "pageId"))?),
         "chat_session_get" => Ok(c.chat_session_get(gi(args, "id").ok_or("id required")?)?),
@@ -133,20 +217,6 @@ fn dispatch(
             c.chat_clear(gi(args, "sessionId").ok_or("sessionId required")?)?;
             Ok(Value::Null)
         }
-        "mcp_pending_reject" => {
-            c.mcp_pending_finish(gi(args, "id").ok_or("id required")?, "rejected", None)?;
-            Ok(Value::Null)
-        }
-        "mcp_pending_approve" => {
-            let id = gi(args, "id").ok_or("id required")?;
-            let (tool, targs, status) = c.mcp_pending_get(id)?;
-            if status != "pending" {
-                return Err(format!("该操作已处理（状态 {status}）"));
-            }
-            let out = crate::mcp::run_tool_approved(&c, &tool, &targs)?;
-            c.mcp_pending_finish(id, "approved", Some(&out.to_string()))?;
-            Ok(out)
-        }
         "sync_status" => Ok(json!(c.sync_status()?)),
         "sync_init" => Ok(json!(c.sync_init()?)),
         "sync_set_remote" => Ok(json!(c.sync_set_remote(gs(args, "url").ok_or("url required")?)?)),
@@ -157,15 +227,32 @@ fn dispatch(
             let (row, blocks, md) = c.page_load(gi(args, "id").ok_or("id required")?)?;
             Ok(json!({ "page": row, "blocks": blocks, "markdown": md }))
         }
-        "page_save" => Ok(json!(c.page_save(gi(args, "id").ok_or("id required")?, g(args, "blocks").ok_or("blocks required")?)?)),
+        "page_rev" => {
+            let p = c.page_get(gi(args, "id").ok_or("id required")?)?;
+            Ok(json!({ "id": p.id, "rev": p.rev, "mtime": p.mtime }))
+        }
+        "page_save" => Ok(json!(c.page_save(
+            gi(args, "id").ok_or("id required")?,
+            g(args, "blocks").ok_or("blocks required")?,
+            gi(args, "expectedRev").or_else(|| gi(args, "expected_rev"))
+        )?)),
         "page_export_md" => Ok(json!(c.page_load(gi(args, "id").ok_or("id required")?)?.2)),
         "search_query" => {
-            let s = c.search.as_ref().ok_or("no workspace open")?;
-            Ok(json!(s.query(gs(args, "text").ok_or("text required")?, g(args, "limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize)?))
+            let folder_ids = g(args, "folderIds")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_i64()).collect::<Vec<_>>());
+            Ok(json!(c.search(
+                gs(args, "text").ok_or("text required")?,
+                folder_ids.as_deref(),
+                g(args, "limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize
+            )?))
         }
-        "search_reindex" => { c.reindex()?; Ok(Value::Null) }
+        "ext_text_rebuild" => Ok(json!(c.rebuild_ext_text_cache()?)),
         "db_list" => Ok(json!(c.db_list()?)),
-        "db_create" => Ok(json!(c.db_create(gs(args, "name").ok_or("name required")?)?)),
+        "db_create" => Ok(json!(c.db_create(
+            gs(args, "name").ok_or("name required")?,
+            gi(args, "folderId")
+        )?)),
         "db_rename" => Ok(json!(c.db_rename(gi(args, "id").ok_or("id required")?, gs(args, "name").ok_or("name required")?)?)),
         "db_delete" => { c.db_delete(gi(args, "id").ok_or("id required")?)?; Ok(Value::Null) }
         "db_load" => {
@@ -241,8 +328,43 @@ fn dispatch(
         )?)),
         "row_delete" => { c.row_delete(gi(args, "id").ok_or("id required")?)?; Ok(Value::Null) }
         "settings_get" => Ok(json!(c.cfg)),
+        "app_paths" => Ok(xin_core::mcp_host::app_paths_value()),
+        "mcp_status" => Ok(xin_core::mcp_host::mcp_status()),
+        "update_check" => {
+            let endpoint = xin_core::update::endpoint().ok_or("未配置更新源")?;
+            let key = xin_core::update::public_key_b64().ok_or("未配置更新公钥")?;
+            let info = rt.block_on(xin_core::update::check(&endpoint, &key))?;
+            serde_json::to_value(info).map_err(|e| e.to_string())
+        }
+        "update_last_result" => Ok(xin_core::update::last_result().unwrap_or(Value::Null)),
+        "update_mark_healthy" => Ok(json!(xin_core::update::mark_healthy()?)),
+        // Browser mode mirrors the desktop two-step flow: this can download and stage, but
+        // installing (replacing binaries + restarting) only happens in the desktop app.
+        "update_download" | "update_install" => {
+            let endpoint = xin_core::update::endpoint().ok_or("未配置更新源")?;
+            let key = xin_core::update::public_key_b64().ok_or("未配置更新公钥")?;
+            let staged = match gs(args, "version").and_then(xin_core::update::staged_update) {
+                Some(staged) if name == "update_install" => staged,
+                _ => {
+                    drop(c);
+                    rt.block_on(xin_core::update::download_and_stage_with(&endpoint, &key, |downloaded, total| {
+                        let percent = if total == 0 { 0 } else { (downloaded * 100 / total).min(100) };
+                        broadcast(bus, "update-progress", json!({
+                            "phase": "downloading",
+                            "downloaded": downloaded,
+                            "total": total,
+                            "percent": percent,
+                        }));
+                    }))?
+                }
+            };
+            if name == "update_install" && std::env::var("XIN_UPDATE_DRY_RUN").as_deref() != Ok("1") {
+                return Err("Web 模式不支持自动替换；请在桌面版中安装更新".into());
+            }
+            serde_json::to_value(staged).map_err(|e| e.to_string())
+        }
         "settings_set" => {
-            let cfg: crate::core::Config = serde_json::from_value(g(args, "config").cloned().ok_or("config required")?).map_err(|e| e.to_string())?;
+            let cfg: xin_core::core::Config = serde_json::from_value(g(args, "config").cloned().ok_or("config required")?).map_err(|e| e.to_string())?;
             let ws_changed = cfg.workspace != c.cfg.workspace;
             c.cfg = cfg;
             c.save_config()?;
@@ -253,19 +375,33 @@ fn dispatch(
             }
             Ok(Value::Null)
         }
-        "ai_models" => Ok(json!(rt.block_on(crate::ai::list_models(&c.cfg.ai.clone()))?)),
+        "ai_models" => {
+            let provider = c.cfg.ai.resolve(gs(args, "providerId").as_deref())?;
+            Ok(json!(rt.block_on(xin_core::ai::list_models(&provider))?))
+        }
+        "ai_models_probe" => {
+            let provider: xin_core::core::AiProvider =
+                serde_json::from_value(g(args, "provider").cloned().ok_or("provider required")?).map_err(|e| e.to_string())?;
+            Ok(json!(rt.block_on(xin_core::ai::list_models(&provider))?))
+        }
         "ai_cancel" => {
-            crate::ai::cancel(gs(args, "streamId").ok_or("streamId required")?);
+            xin_core::ai::cancel(gs(args, "streamId").ok_or("streamId required")?);
             Ok(Value::Null)
         }
         "ai_settings_get" => Ok(json!(c.cfg.ai)),
         "ai_settings_set" => {
-            c.cfg.ai = serde_json::from_value(g(args, "ai").cloned().ok_or("ai required")?).map_err(|e| e.to_string())?;
+            let mut ai: xin_core::core::AiSettings =
+                serde_json::from_value(g(args, "ai").cloned().ok_or("ai required")?).map_err(|e| e.to_string())?;
+            ai.normalize();
+            c.cfg.ai = ai;
             c.save_config()?;
             Ok(Value::Null)
         }
         "ai_chat" => {
-            let cfg = c.cfg.ai.clone();
+            let mut provider = c.cfg.ai.resolve(gs(args, "providerId"))?;
+            if let Some(m) = gs(args, "model").filter(|m| !m.trim().is_empty()) {
+                provider.model = m.to_string();
+            }
             let sid = gs(args, "streamId").ok_or("streamId required")?.to_string();
             let messages: Vec<Msg> = serde_json::from_value(g(args, "messages").cloned().ok_or("messages required")?).map_err(|e| e.to_string())?;
             let mut trimmed = messages;
@@ -276,18 +412,21 @@ fn dispatch(
             let bus2 = bus.clone();
             let sid2 = sid.clone();
             let sid_for_call = sid2.clone();
-            let text = rt.block_on(ai::chat_stream(&cfg, &sid_for_call, &trimmed, move |delta| {
+            let text = rt.block_on(ai::chat_stream(&provider, &sid_for_call, &trimmed, move |delta| {
                 broadcast(&bus2, "ai-delta", json!({ "id": sid2, "delta": delta }));
             }))?;
             broadcast(bus, "ai-done", json!({ "id": sid, "text": text }));
             Ok(json!(text))
         }
         "ai_task" => {
-            let cfg = c.cfg.ai.clone();
+            let mut provider = c.cfg.ai.resolve(gs(args, "providerId"))?;
+            if let Some(m) = gs(args, "model").filter(|m| !m.trim().is_empty()) {
+                provider.model = m.to_string();
+            }
             let (_r, _b, md) = c.page_load(gi(args, "pageId").ok_or("pageId required")?)?;
             let task = gs(args, "task").ok_or("task required")?.to_string();
             drop(c);
-            Ok(json!(rt.block_on(ai::chat_once(&cfg, &ai::task_messages(&task, &md)))?))
+            Ok(json!(rt.block_on(ai::chat_once(&provider, &ai::task_messages(&task, &md)))?))
         }
         _ => Err(format!("unknown command: {name}")),
     }

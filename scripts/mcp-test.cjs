@@ -3,7 +3,7 @@ const { spawn } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 
-const EXE = process.argv[2] || path.join(__dirname, "..", "src-tauri", "target", "debug", "xin.exe");
+const EXE = process.argv[2] || path.join(__dirname, "..", "src-tauri", "target", "debug", "xin-mcp.exe");
 const WS = process.argv[3] || path.join(process.env.TEMP, "xin-p1-test-ws");
 fs.rmSync(WS, { recursive: true, force: true });
 // The app refuses to recreate a vanished workspace, so create it before pointing config at it.

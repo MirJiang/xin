@@ -1,188 +1,227 @@
-//! tantivy full-text index with CJK-friendly bigram tokenizer.
+//! Files-first full-text search: **no inverted index**.
+//!
+//! Pages are read from their `.md` mirror (falling back to the `.json` sidecar) on each
+//! query; external text files are scanned through the `ext_text` cache in SQLite. The
+//! files (and the row metadata in SQLite) stay the only source of truth, so there is
+//! nothing to rebuild, no writer lock between GUI and MCP, and no stale reader.
+//!
+//! Why scanning: a personal corpus is small (10^4 notes × a few KB) and Chinese has no
+//! word delimiters — substring matching handles 1/2/3-character queries natively, where
+//! an n-gram index needs a `min_gram` workaround and a separate lifecycle. See
+//! `docs/搜索重构-验证报告.md` for the benchmark and the switch-over conditions.
+//!
+//! Ranking is deliberately simple and predictable:
+//!   title == query 100 · title starts with query 60 · title contains all terms 40 ·
+//!   title contains some term 20 · body occurrences (capped) × 2, then recency.
 use serde::Serialize;
-use std::path::Path;
-use tantivy::query::QueryParser;
-use tantivy::schema::{Field, Schema, STORED, TEXT, TextFieldIndexing, Value as _};
-use tantivy::tokenizer::{NgramTokenizer, TextAnalyzer};
-use tantivy::{Index, IndexReader, IndexWriter, TantivyDocument};
 
-pub struct SearchIndex {
-    index: Index,
-    reader: IndexReader,
-    f_id: Field,
-    f_title: Field,
-    f_body: Field,
-}
-
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub id: i64,
+    /// `page` | `ext`
+    pub kind: String,
     pub title: String,
     pub snippet: String,
 }
 
-fn schema() -> (Schema, Field, Field, Field) {
-    let mut b = Schema::builder();
-    let opts = TEXT
-        .set_indexing_options(
-            TextFieldIndexing::default()
-                .set_tokenizer("cjk")
-                .set_index_option(tantivy::schema::IndexRecordOption::WithFreqsAndPositions),
-        )
-        .set_stored();
-    let f_id = b.add_u64_field("id", STORED | tantivy::schema::INDEXED);
-    let f_title = b.add_text_field("title", opts.clone());
-    let f_body = b.add_text_field("body", opts);
-    (b.build(), f_id, f_title, f_body)
+/// A query split on whitespace and case-folded. Every term must appear in the title or
+/// the body (AND semantics); a Chinese query without spaces is a single term.
+#[derive(Debug, Clone, Default)]
+pub struct Query {
+    pub terms: Vec<String>,
 }
 
-impl SearchIndex {
-    pub fn open(dir: &Path) -> Result<Self, String> {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        let (sch, f_id, f_title, f_body) = schema();
-        let index = if dir.join("meta.json").exists() {
-            Index::open_in_dir(dir).map_err(|e| e.to_string())?
-        } else {
-            Index::create_in_dir(dir, sch).map_err(|e| e.to_string())?
-        };
-        index
-            .tokenizers()
-            .register("cjk", TextAnalyzer::from(NgramTokenizer::new(2, 2, false).map_err(|e| e.to_string())?));
-        let writer = index.writer::<TantivyDocument>(50_000_000).map_err(|e| e.to_string())?;
-        drop(writer);
-        let reader = index.reader().map_err(|e| e.to_string())?;
-        Ok(Self { index, reader, f_id, f_title, f_body })
-    }
-
-    /// Acquire the index writer per operation so GUI and MCP can share one workspace.
-    /// The writer lock is exclusive; retry while another process holds it.
-    fn with_writer<T>(&self, f: impl FnOnce(&mut IndexWriter<TantivyDocument>) -> Result<T, String>) -> Result<T, String> {
-        for attempt in 0..60 {
-            match self.index.writer::<TantivyDocument>(15_000_000) {
-                Ok(mut w) => {
-                    let out = f(&mut w);
-                    let committed = w.commit().map_err(|e| e.to_string());
-                    drop(w);
-                    let _ = self.reader.reload();
-                    return out.and_then(|v| committed.map(|_| v));
-                }
-                Err(tantivy::TantivyError::LockFailure(tantivy::directory::error::LockError::LockBusy, _)) => {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    let _ = attempt;
-                }
-                Err(e) => return Err(e.to_string()),
-            }
-        }
-        Err("search index busy (writer lock held by another process)".into())
-    }
-
-    pub fn upsert(&self, id: i64, title: &str, body: &str) -> Result<(), String> {
-        self.with_writer(|w| {
-            w.delete_term(tantivy::Term::from_field_u64(self.f_id, id as u64));
-            let mut doc = TantivyDocument::new();
-            doc.add_u64(self.f_id, id as u64);
-            doc.add_text(self.f_title, title);
-            doc.add_text(self.f_body, body);
-            w.add_document(doc).map_err(|e| e.to_string()).map(|_| ())
-        })
-    }
-
-    pub fn delete(&self, id: i64) -> Result<(), String> {
-        self.with_writer(|w| {
-            w.delete_term(tantivy::Term::from_field_u64(self.f_id, id as u64));
-            Ok(())
-        })
-    }
-
-    pub fn clear(&self) -> Result<(), String> {
-        self.with_writer(|w| w.delete_all_documents().map_err(|e| e.to_string()).map(|_| ()))
-    }
-
-    pub fn query(&self, q: &str, limit: usize) -> Result<Vec<Hit>, String> {
-        if q.trim().is_empty() {
-            return Ok(vec![]);
-        }
-        let searcher = self.reader.searcher();
-        let mut parser = QueryParser::for_index(&self.index, vec![self.f_title, self.f_body]);
-        parser.set_conjunction_by_default();
-        let parsed = match parser.parse_query(q) {
-            Ok(p) => p,
-            Err(e) => return Err(format!("query parse: {e}")),
-        };
-        let top = searcher
-            .search(&parsed, &tantivy::collector::TopDocs::with_limit(limit.max(1)).order_by_score())
-            .map_err(|e| e.to_string())?;
-        let mut hits = Vec::new();
-        for (_score, addr) in top {
-            let doc: TantivyDocument = searcher.doc(addr).map_err(|e| e.to_string())?;
-            let id = doc.get_first(self.f_id).and_then(|v| v.as_u64()).unwrap_or(0) as i64;
-            let title = doc.get_first(self.f_title).and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let body = doc.get_first(self.f_body).and_then(|v| v.as_str()).unwrap_or("").to_string();
-            hits.push(Hit { id, title, snippet: snippet(&body, q) });
-        }
-        Ok(hits)
+impl Query {
+    pub fn is_empty(&self) -> bool {
+        self.terms.is_empty()
     }
 }
 
-fn snippet(body: &str, q: &str) -> String {
-    let lower = body.to_lowercase();
-    let ql = q.to_lowercase();
-    let pos = lower.find(&ql).or_else(|| {
-        // fall back to first bigram of the query
-        let g: String = ql.chars().take(2).collect();
-        lower.find(&g)
-    });
-    match pos {
-        Some(p) => {
-            let start = body.char_indices().map(|(i, _)| i).filter(|i| *i <= p).last().unwrap_or(0);
-            let from = start.saturating_sub(40);
-            let to = (p + q.len() + 60).min(body.len());
-            let from = body.char_indices().map(|(i, _)| i).filter(|i| *i <= from).last().unwrap_or(0);
-            let to = body.char_indices().map(|(i, _)| i).filter(|i| *i >= to).next().unwrap_or(body.len());
-            format!("{}{}{}", if from > 0 { "…" } else { "" }, &body[from..to], if to < body.len() { "…" } else { "" })
-        }
-        None => body.chars().take(80).collect(),
+pub fn parse_query(raw: &str) -> Query {
+    Query {
+        terms: raw
+            .split_whitespace()
+            .map(|t| t.to_lowercase())
+            .filter(|t| !t.is_empty())
+            .collect(),
     }
+}
+
+/// Score one document. `None` means at least one term is missing (no hit).
+pub fn evaluate(title: &str, body: &str, q: &Query) -> Option<(f64, String)> {
+    if q.is_empty() {
+        return None;
+    }
+    let title_lc = title.to_lowercase();
+    let body_lc = body.to_lowercase();
+    let mut title_hits = 0usize;
+    let mut body_count = 0usize;
+    for term in &q.terms {
+        let in_title = title_lc.contains(term.as_str());
+        let count = body_lc.matches(term.as_str()).count();
+        if !in_title && count == 0 {
+            return None;
+        }
+        if in_title {
+            title_hits += 1;
+        }
+        body_count += count.min(20);
+    }
+
+    let joined = q.terms.join(" ");
+    let mut score = 0.0;
+    if title_lc.trim() == joined {
+        score += 100.0;
+    } else if title_lc.starts_with(&q.terms[0]) {
+        score += 60.0;
+    } else if title_hits == q.terms.len() {
+        score += 40.0;
+    } else if title_hits > 0 {
+        score += 20.0;
+    }
+    score += body_count as f64 * 2.0;
+
+    let snippet = q
+        .terms
+        .iter()
+        .find_map(|t| snippet_for(body, &body_lc, t))
+        .unwrap_or_default();
+    Some((score, snippet))
+}
+
+/// How long a snippet may get, in characters.
+const SNIPPET_CHARS: usize = 200;
+
+fn snippet_for(body: &str, body_lc: &str, term: &str) -> Option<String> {
+    let lower_pos = body_lc.find(term)?;
+    let pos = source_index(body, lower_pos)?;
+    let start = body[..pos]
+        .rfind('\n')
+        .map(|i| i + 1)
+        .unwrap_or_else(|| floor_char(body, pos.saturating_sub(40)));
+    let end = body[pos..]
+        .find('\n')
+        .map(|i| pos + i)
+        .unwrap_or_else(|| floor_char(body, (pos + 120).min(body.len())));
+    if start >= end {
+        return Some(String::new());
+    }
+    let line = body[start..end].trim();
+    let mut chars = line.chars();
+    let head: String = chars.by_ref().take(SNIPPET_CHARS).collect();
+    if chars.next().is_some() {
+        Some(format!("{head}…"))
+    } else {
+        Some(head)
+    }
+}
+
+/// Map a byte index in `text.to_lowercase()` back to a char boundary in `text`.
+///
+/// `str::to_lowercase` can change byte lengths (`İ` → `i̇`), so the two strings are not
+/// interchangeable. This walks the source on char boundaries and accumulates the
+/// lowercase length, exactly like the snippet code in tolaria (design reference only).
+fn source_index(text: &str, lower_index: usize) -> Option<usize> {
+    let mut lowered = 0usize;
+    for (source_index, ch) in text.char_indices() {
+        if lowered >= lower_index {
+            return Some(source_index);
+        }
+        lowered += ch.to_lowercase().map(|c| c.len_utf8()).sum::<usize>();
+        if lowered > lower_index {
+            return Some(source_index);
+        }
+    }
+    if lowered >= lower_index {
+        Some(text.len())
+    } else {
+        None
+    }
+}
+
+fn floor_char(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tantivy::tokenizer::TokenStream as _;
+
+    fn q(raw: &str) -> Query {
+        parse_query(raw)
+    }
 
     #[test]
-    fn cjk_tokens_and_query() {
-        let dir = std::env::temp_dir().join(format!("xin-search-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let s = SearchIndex::open(&dir).unwrap();
-        s.upsert(1, "中文搜索验证", "全文搜索应当命中这段独特的句子：紫金山天文台观测记录。").unwrap();
-        let mut ana = s.index.tokenizer_for_field(s.f_body).unwrap();
-        let mut stream = ana.token_stream("紫金山天文台");
-        let mut toks = vec![];
-        while stream.advance() {
-            toks.push(stream.token().text.clone());
-        }
-        eprintln!("query tokens: {:?}", toks);
-        let mut ana2 = s.index.tokenizer_for_field(s.f_body).unwrap();
-        let mut st2 = ana2.token_stream("全文搜索应当命中这段独特的句子：紫金山天文台观测记录。");
-        let mut btoks = vec![];
-        while st2.advance() {
-            btoks.push(st2.token().text.clone());
-        }
-        eprintln!("body tokens: {:?}", btoks);
-        for q in ["紫金", "紫金山天文台", "观测记录"] {
-            let hits = s.query(q, 10).unwrap();
-            eprintln!("query {:?} => {} hits", q, hits.len());
-        }
-        let hits = s.query("紫金山天文台", 10).unwrap();
-        assert_eq!(hits.len(), 1, "full CJK substring must hit");
-        assert_eq!(hits[0].title, "中文搜索验证");
-        assert!(hits[0].snippet.contains("紫金山"), "snippet: {}", hits[0].snippet);
-        s.upsert(1, "中文搜索验证", "更新后的内容：量子计算笔记。").unwrap();
-        assert_eq!(s.query("紫金山天文台", 10).unwrap().len(), 0, "old text must be deleted");
-        assert_eq!(s.query("量子计算", 10).unwrap().len(), 1, "new text must hit");
-        s.delete(1).unwrap();
-        assert_eq!(s.query("量子计算", 10).unwrap().len(), 0, "delete removes doc");
-        let _ = std::fs::remove_dir_all(&dir);
+    fn query_is_case_folded_and_split() {
+        let query = q("  Foo   bar\tBAZ ");
+        assert_eq!(query.terms, vec!["foo", "bar", "baz"]);
+        assert!(q("   ").is_empty());
+    }
+
+    #[test]
+    fn every_term_must_appear() {
+        let doc = ("项目计划", "本周的项目进度与计划复盘");
+        assert!(evaluate(doc.0, doc.1, &q("项目")).is_some());
+        assert!(evaluate(doc.0, doc.1, &q("项目 计划")).is_some());
+        assert!(evaluate(doc.0, doc.1, &q("项目 预算")).is_none());
+    }
+
+    #[test]
+    fn ranking_prefers_title_matches() {
+        let query = q("紫金山");
+        let exact = evaluate("紫金山", "正文", &query).unwrap().0;
+        let prefix = evaluate("紫金山观测记录", "正文", &query).unwrap().0;
+        let contains = evaluate("夜爬紫金山", "正文", &query).unwrap().0;
+        let body_only = evaluate("周末", "去了紫金山", &query).unwrap().0;
+        assert!(exact > prefix, "{exact} vs {prefix}");
+        assert!(prefix > contains, "{prefix} vs {contains}");
+        assert!(contains > body_only, "{contains} vs {body_only}");
+    }
+
+    #[test]
+    fn more_body_hits_score_higher() {
+        let query = q("关键词");
+        let once = evaluate("t", "关键词", &query).unwrap().0;
+        let thrice = evaluate("t", "关键词 关键词 关键词", &query).unwrap().0;
+        assert!(thrice > once);
+    }
+
+    #[test]
+    fn snippet_for_chinese_is_bounded_to_the_line() {
+        let body = "第一行\n这里有关键词紫金山天文台\n第三行";
+        let (_, snippet) = evaluate("标题", body, &q("紫金山")).unwrap();
+        assert!(snippet.contains("紫金山"), "{snippet}");
+        assert!(!snippet.contains("第一行"), "{snippet}");
+    }
+
+    #[test]
+    fn snippet_handles_multibyte_lowercase_mapping() {
+        // İ lowercases to "i̇" (two code points), so lowercase offsets differ from source.
+        let body = "İstanbul 的紫金山";
+        let (_, snippet) = evaluate("t", body, &q("紫金山")).unwrap();
+        assert!(snippet.contains("紫金山"), "{snippet}");
+        assert!(snippet.is_char_boundary(0));
+        assert!(snippet.is_char_boundary(snippet.len()));
+    }
+
+    #[test]
+    fn snippet_is_truncated_by_chars_not_bytes() {
+        // 关键词在一行很长的文本开头：片段取到行尾，再按字符截断到 200 字符。
+        let body = format!("关键词{}\n尾部", "很长".repeat(200));
+        let (_, snippet) = evaluate("t", &body, &q("关键词")).unwrap();
+        assert!(snippet.ends_with('…'), "{snippet}");
+        assert!(snippet.chars().count() <= SNIPPET_CHARS + 1);
+        assert!(snippet.is_char_boundary(snippet.len()));
+    }
+
+    #[test]
+    fn single_character_chinese_queries_match() {
+        let (score, snippet) = evaluate("书单", "这周读了三本书", &q("书")).unwrap();
+        assert!(score > 0.0);
+        assert!(snippet.contains('书'));
     }
 }

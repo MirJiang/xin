@@ -4,3 +4,7 @@ src-tauri/target/
 src-tauri/gen/schemas/
 *.local
 .DS_Store
+# update signing private key: never commit
+update-key*.json
+# local build/test scratch (E2E update drills, screenshots)
+.tmp/

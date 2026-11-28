@@ -1,155 +1,133 @@
 import { useMemo, useRef, useState } from "react";
-import { ChevronRight, MoreHorizontal, Share2, Sparkles, Star } from "lucide-react";
+import type { ReactNode } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { ArrowUpCircle, Bot, Minus, Settings, Square, X } from "lucide-react";
 import { api } from "../api";
 import type { Page } from "../api";
 import { useApp } from "../store";
-import Dropdown from "./Dropdown";
+import { useUpdate } from "../update";
 import EmojiPicker from "./EmojiPicker";
-import { confirmDialog, promptDialog } from "../confirm";
 
-/** Top bar: breadcrumb (workspace / folder chain / page) + page actions, AppFlowy-style. */
-export default function TopBar({ onRefresh }: { onRefresh: () => void }) {
-  const { folders, pages, sel, selDb, dbs, view, set, ws, aiOpen } = useApp();
+/**
+ * 顶栏：左边是打开的文档页签（`children`），右边是 AI / 更新 / 设置 + 自绘窗口按钮。
+ *
+ * 页面级的收藏、分享、⋯ 菜单都撤了：
+ * - 收藏在内容页里（编辑器状态条 / 数据库工具栏，和「＋、删除」放一起）；
+ * - 重命名 / 复制链接 / 删除走右键菜单。
+ */
+export default function TopBar({
+  onRefresh,
+  children,
+}: {
+  onRefresh: () => void;
+  children?: ReactNode;
+}) {
+  const { pages, sel, view, set, aiOpen } = useApp();
   const [picker, setPicker] = useState<{ x: number; y: number } | null>(null);
   const iconRef = useRef<HTMLButtonElement>(null);
 
-  const page: Page | undefined = useMemo(
-    () => (sel != null ? pages.find((p) => p.id === sel) : undefined),
-    [pages, sel],
+  const updateInfo = useUpdate((s) => s.info);
+  const updatePhase = useUpdate((s) => s.phase);
+  const updatePct = useUpdate((s) =>
+    s.total > 0 ? Math.min(100, Math.round((s.downloaded / s.total) * 100)) : 0
   );
-  const db = useMemo(() => (selDb != null ? dbs.find((d) => d.id === selDb) : undefined), [dbs, selDb]);
+  const openUpdate = useUpdate((s) => s.openDialog);
 
-  const chain = useMemo(() => {
-    if (!page) return [];
-    const out: string[] = [];
-    let fid = page.folder_id;
-    while (fid != null) {
-      const f = folders.find((x) => x.id === fid);
-      if (!f) break;
-      out.unshift(f.name);
-      fid = f.parent_id;
-    }
-    return out;
-  }, [page, folders]);
+  // 设置是独立内容页：页面图标不出现
+  const inSettings = view === "settings";
+  const page: Page | undefined = useMemo(
+    () => (!inSettings && sel != null ? pages.find((p) => p.id === sel) : undefined),
+    [inSettings, pages, sel],
+  );
 
-  const wsName = ws ? ws.split(/[\\/]/).filter(Boolean).pop() ?? "" : "";
-  const title = page?.title || db?.name || (view === "trash" ? "回收站" : view === "search" ? "搜索" : "");
+  const updateLabel =
+    updatePhase === "downloading"
+      ? `${updatePct}%`
+      : updatePhase === "downloaded"
+        ? "待重启"
+        : (updateInfo?.latest ?? "");
 
-  const rename = async () => {
-    if (page) {
-      const next = await promptDialog("重命名页面", page.title);
-      if (next && next.trim()) {
-        await api.pageRename(page.id, next.trim());
-        onRefresh();
-      }
-    } else if (db) {
-      const next = await promptDialog("重命名数据库", db.name);
-      if (next && next.trim()) await api.dbRename(db.id, next.trim());
-      onRefresh();
-    }
+  // 无边框窗口：拖动由 data-tauri-drag-region 负责，双击标题区切换最大化
+  const onHeaderDoubleClick = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest("button, input, .dd, .page-icon")) return;
+    void getCurrentWindow().toggleMaximize();
   };
-
-  const copyLink = async () => {
-    const link = page ? `xin://page/${page.id}` : db ? `xin://database/${db.id}` : "";
-    if (link) await navigator.clipboard.writeText(link);
-  };
-
-  const remove = async () => {
-    if (page) {
-      if (!(await confirmDialog(`把「${page.title}」移到回收站？`))) return;
-      await api.pageDelete(page.id);
-      set({ sel: null });
-    } else if (db) {
-      if (!(await confirmDialog(`把「${db.name}」移到回收站？`))) return;
-      await api.dbDelete(db.id);
-      set({ selDb: null });
-    }
-    onRefresh();
-  };
-
-  const toggleFav = async () => {
-    if (page) await api.pageSetFavorite(page.id, !page.favorite);
-    else if (db) await api.dbSetFavorite(db.id, !db.favorite);
-    onRefresh();
-  };
-
-  const fav = page?.favorite ?? db?.favorite ?? false;
 
   return (
-    <header className="topbar">
-      <div className="crumb">
-        <span className="crumb-ws" title={ws ?? ""}>
-          {wsName}
-        </span>
-        {chain.map((c) => (
-          <span key={c} className="crumb-part">
-            <ChevronRight size={13} className="crumb-sep" />
-            {c}
-          </span>
-        ))}
-        {(page || db) && (
-          <span className="crumb-part crumb-cur">
-            <ChevronRight size={13} className="crumb-sep" />
-            {page && (
-              <button
-                ref={iconRef}
-                className="page-icon"
-                title="设置页面图标"
-                onClick={() =>
-                  setPicker({
-                    x: iconRef.current?.getBoundingClientRect().left ?? 80,
-                    y: (iconRef.current?.getBoundingClientRect().bottom ?? 60) + 6,
-                  })
-                }
-              >
-                {page.icon ?? "＋"}
-              </button>
-            )}
-            {title}
-          </span>
-        )}
-        {!page && !db && title && (
-          <span className="crumb-part crumb-cur">
-            <ChevronRight size={13} className="crumb-sep" />
-            {title}
-          </span>
-        )}
+    <header className="topbar" data-tauri-drag-region onDoubleClick={onHeaderDoubleClick}>
+      {/* 页签占据了原来面包屑的位置；空白处仍可拖动窗口 */}
+      <div className="topbar-tabs" data-tauri-drag-region>
+        {children}
       </div>
 
-      <div className="topbar-actions">
+      <div className="topbar-actions" data-tauri-drag-region>
+        {page && (
+          <button
+            ref={iconRef}
+            className="page-icon topbar-icon"
+            title="设置页面图标"
+            onClick={() =>
+              setPicker({
+                x: iconRef.current?.getBoundingClientRect().left ?? 80,
+                y: (iconRef.current?.getBoundingClientRect().bottom ?? 60) + 6,
+              })
+            }
+          >
+            {page.icon ?? "＋"}
+          </button>
+        )}
+
         <button
           className={"icon-btn" + (aiOpen ? " on" : "")}
           title="AI 助手"
           onClick={() => set({ aiOpen: !aiOpen })}
         >
-          <Sparkles size={16} />
+          <Bot size={16} />
         </button>
-        {(page || db) && (
+
+        {updateInfo && (
           <button
-            className={"icon-btn" + (fav ? " on" : "")}
-            title={fav ? "取消收藏" : "收藏"}
-            onClick={toggleFav}
+            className={"icon-btn upd-top" + (updatePhase === "downloaded" ? " on" : "")}
+            title={`发现新版本 ${updateInfo.latest}，点击查看更新内容`}
+            onClick={openUpdate}
           >
-            <Star size={16} fill={fav ? "currentColor" : "none"} />
+            <ArrowUpCircle size={16} />
+            <span className="upd-top-label">{updateLabel}</span>
           </button>
         )}
-        {(page || db) && (
-          <button className="icon-btn" title="分享（本地单用户，暂不实现协作）" disabled>
-            <Share2 size={16} />
+
+        <button
+          className={"icon-btn" + (inSettings ? " on" : "")}
+          title="设置"
+          onClick={() => set({ view: "settings" })}
+        >
+          <Settings size={16} />
+        </button>
+
+        {/* 自绘窗口按钮（无边框模式，没有系统标题栏） */}
+        <span className="win-ctl">
+          <button
+            className="win-btn"
+            title="最小化"
+            onClick={() => void getCurrentWindow().minimize()}
+          >
+            <Minus size={15} />
           </button>
-        )}
-        {(page || db) && (
-          <Dropdown
-            label="页面操作"
-            align="right"
-            trigger={<MoreHorizontal size={16} />}
-            items={[
-              { key: "ren", label: "重命名", onSelect: rename },
-              { key: "link", label: "复制链接", onSelect: copyLink },
-              { key: "del", label: "移到回收站", danger: true, onSelect: remove },
-            ]}
-          />
-        )}
+          <button
+            className="win-btn"
+            title="最大化 / 还原"
+            onClick={() => void getCurrentWindow().toggleMaximize()}
+          >
+            <Square size={11} />
+          </button>
+          <button
+            className="win-btn close"
+            title="关闭"
+            onClick={() => void getCurrentWindow().close()}
+          >
+            <X size={15} />
+          </button>
+        </span>
       </div>
 
       {picker && page && (

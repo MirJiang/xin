@@ -20,11 +20,13 @@ function Card({
   fields,
   groupField,
   onOpen,
+  onContext,
 }: {
   row: DbRow;
   fields: DbField[];
   groupField: DbField;
   onOpen: () => void;
+  onContext?: (e: React.MouseEvent) => void;
 }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: row.id });
   // cards are drop targets too, so a card can be dropped *between* two cards in a column
@@ -42,6 +44,7 @@ function Card({
       {...attributes}
       className={"card" + (isDragging ? " dragging" : "")}
       onClick={onOpen}
+      onContextMenu={onContext}
     >
       <div className="card-title">{title}</div>
       <div className="card-meta">
@@ -82,6 +85,7 @@ function Column({
   groupField,
   onOpen,
   onAdd,
+  onCardContext,
 }: {
   opt: FieldOption | { id: string; name: string; color?: string };
   rows: DbRow[];
@@ -89,6 +93,7 @@ function Column({
   groupField: DbField;
   onOpen: (row: DbRow) => void;
   onAdd: () => void;
+  onCardContext?: (row: DbRow, e: React.MouseEvent) => void;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: "col:" + opt.id });
   return (
@@ -102,7 +107,14 @@ function Column({
       </div>
       <div className="board-col-body">
         {rows.map((r) => (
-          <Card key={r.id} row={r} fields={fields} groupField={groupField} onOpen={() => onOpen(r)} />
+          <Card
+            key={r.id}
+            row={r}
+            fields={fields}
+            groupField={groupField}
+            onOpen={() => onOpen(r)}
+            onContext={onCardContext ? (e) => onCardContext(r, e) : undefined}
+          />
         ))}
         {rows.length === 0 && <div className="board-empty">拖到这里</div>}
       </div>
@@ -118,6 +130,7 @@ export default function BoardView({
   onAddRow,
   onOpenRow,
   onReorder,
+  onCardContext,
 }: {
   fields: DbField[];
   rows: DbRow[];
@@ -126,6 +139,7 @@ export default function BoardView({
   onAddRow: (data?: Record<string, unknown>) => void;
   onOpenRow: (row: DbRow) => void;
   onReorder: (ids: number[]) => void;
+  onCardContext?: (row: DbRow, e: React.MouseEvent) => void;
 }) {
   const groupField = useMemo(() => {
     const byId = fields.find((f) => f.id === groupFieldId);
@@ -222,6 +236,7 @@ export default function BoardView({
               groupField={groupField}
               onOpen={onOpenRow}
               onAdd={() => onAddRow({ [String(groupField.id)]: c.id })}
+              onCardContext={onCardContext}
             />
           ))}
           {ungrouped.length > 0 && (
@@ -233,6 +248,7 @@ export default function BoardView({
               groupField={groupField}
               onOpen={onOpenRow}
               onAdd={() => onAddRow({})}
+              onCardContext={onCardContext}
             />
           )}
         </div>

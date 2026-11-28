@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns3,
+  Download,
   Filter,
   ListFilter,
   Settings2,
@@ -57,6 +58,7 @@ export default function DbToolbar({
   onConvertField,
   onRenameView,
   onDeleteView,
+  onExport,
 }: {
   fields: DbField[];
   view: DbView | undefined;
@@ -77,8 +79,9 @@ export default function DbToolbar({
   onConvertField: (fieldId: number, ty: string) => void;
   onRenameView: (name: string) => void;
   onDeleteView: () => void;
+  onExport: (format: "csv" | "json") => void;
 }) {
-  const [open, setOpen] = useState<"fields" | "sort" | "filter" | "group" | "view" | null>(null);
+  const [open, setOpen] = useState<"fields" | "sort" | "filter" | "group" | "view" | "export" | null>(null);
   const [draft, setDraft] = useState<FilterSpec | null>(null);
   const box = useRef<HTMLDivElement>(null);
 
@@ -129,7 +132,37 @@ export default function DbToolbar({
         >
           视图：{view?.name ?? "—"}
         </button>
+        <button
+          className={"tb-btn" + (open === "export" ? " on" : "")}
+          title="把整库导出为 CSV / JSON（不改动原数据）"
+          onClick={() => setOpen(open === "export" ? null : "export")}
+        >
+          <Download size={14} /> 导出
+        </button>
       </div>
+
+      {open === "export" && (
+        <div className="tb-pop">
+          <button
+            className="tb-row tb-clear"
+            onClick={() => {
+              setOpen(null);
+              onExport("csv");
+            }}
+          >
+            导出 CSV（Excel 可打开，含 BOM）
+          </button>
+          <button
+            className="tb-row tb-clear"
+            onClick={() => {
+              setOpen(null);
+              onExport("json");
+            }}
+          >
+            导出 JSON（保留字段类型）
+          </button>
+        </div>
+      )}
 
       {open === "fields" && (
         <div className="tb-pop">

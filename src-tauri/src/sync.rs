@@ -17,7 +17,7 @@ pub struct SyncStatus {
     pub error: Option<String>,
 }
 
-const GITIGNORE: &str = "# Xin sync: search index is derived data and must not be synced.\n.app/search-index/\n*.tmp\n";
+const GITIGNORE: &str = "# Xin sync: search index is derived data and must not be synced.\n.app/search-index/\n*.tmp\n# SQLite WAL side files: checkpointed into index.sqlite before commit.\n.app/index.sqlite-wal\n.app/index.sqlite-shm\n";
 
 fn git(ws: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
@@ -44,8 +44,24 @@ fn git(ws: &Path, args: &[&str]) -> Result<String, String> {
 
 fn ensure_ignore(ws: &Path) -> Result<(), String> {
     let p = ws.join(".gitignore");
+    let current = std::fs::read_to_string(&p).unwrap_or_default();
+    let mut missing = String::new();
+    for pattern in [".app/search-index/", "*.tmp", ".app/index.sqlite-wal", ".app/index.sqlite-shm"] {
+        if !current.lines().any(|l| l.trim() == pattern) {
+            missing.push_str(pattern);
+            missing.push('\n');
+        }
+    }
     if !p.exists() {
         std::fs::write(&p, GITIGNORE).map_err(|e| e.to_string())?;
+    } else if !missing.is_empty() {
+        // Upgrade workspaces initialized before WAL was enabled.
+        let mut next = current;
+        if !next.ends_with('\n') {
+            next.push('\n');
+        }
+        next.push_str(&missing);
+        std::fs::write(&p, next).map_err(|e| e.to_string())?;
     }
     Ok(())
 }

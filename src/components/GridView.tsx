@@ -6,7 +6,6 @@ import {
   type ColumnDef,
 } from "@tanstack/react-table";
 import { Plus, Trash2, Type, Hash, List, Calendar, CheckSquare, Link2, Layers } from "lucide-react";
-import { api } from "../api";
 import type { DbField, DbRow, FieldOption, FieldType } from "../api";
 
 const TYPE_META: Record<FieldType, { label: string; icon: React.ReactNode }> = {
@@ -106,6 +105,8 @@ export default function GridView({
   selected,
   onSelect,
   frozen = 0,
+  onRowContext,
+  onDeleteRow,
 }: {
   fields: DbField[];
   rows: DbRow[];
@@ -121,6 +122,9 @@ export default function GridView({
   selected?: Set<number>;
   onSelect?: (ids: Set<number>) => void;
   frozen?: number;
+  onRowContext?: (row: DbRow, e: React.MouseEvent) => void;
+  /** 删除单行；由 DbPane 实现（删完要重新加载，否则行还留在界面上） */
+  onDeleteRow?: (id: number) => void;
 }) {
   const [adding, setAdding] = useState<{ name: string; ty: FieldType; opts: string } | null>(null);
   const [msOpen, setMsOpen] = useState<string | null>(null);
@@ -211,7 +215,7 @@ export default function GridView({
         <button
           className="icon-btn tiny"
           title="删除行"
-          onClick={() => api.rowDelete(c.row.original.id)}
+          onClick={() => onDeleteRow?.(c.row.original.id)}
         >
           <Trash2 size={13} />
         </button>
@@ -346,7 +350,11 @@ export default function GridView({
               </tr>
             )}
             {visible.map((r) => (
-              <tr key={r.id} style={{ height: ROW_H }}>
+              <tr
+                key={r.id}
+                style={{ height: ROW_H }}
+                onContextMenu={(e) => onRowContext?.(r.original, e)}
+              >
                 {r.getVisibleCells().map((cell) => {
                   const sl = stickyLeft(cell.column.id);
                   return (

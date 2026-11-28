@@ -18,7 +18,19 @@ mod search;
 mod sync;
 
 use ai::Msg;
-use core::AiSettings;
+use core::AiProvider;
+
+/// 一个临时 provider 指向本地假服务器
+fn provider(kind: &str, base_url: String, api_key: &str, model: &str) -> AiProvider {
+    AiProvider {
+        id: "test".into(),
+        name: "test".into(),
+        kind: kind.into(),
+        base_url,
+        api_key: api_key.into(),
+        model: model.into(),
+    }
+}
 
 fn spawn_server(body: &'static str, content_type: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -41,13 +53,7 @@ fn spawn_server(body: &'static str, content_type: &'static str) -> String {
 async fn openai_sse_stream() {
     let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"，世界\"}}]}\n\ndata: [DONE]\n\n";
     let url = spawn_server(sse, "text/event-stream");
-    let cfg = AiSettings {
-        provider: "openai".into(),
-        model: "test".into(),
-        base_url: url,
-        api_key: "k".into(),
-        ollama_url: String::new(),
-    };
+    let cfg = provider("openai", url, "k", "test");
     let mut got = String::new();
     let full = ai::chat_stream(
         &cfg,
@@ -65,13 +71,7 @@ async fn openai_sse_stream() {
 async fn ollama_ndjson_stream() {
     let nd = "{\"message\":{\"content\":\"本地\"}}\n{\"message\":{\"content\":\"模型\"},\"done\":true}\n";
     let url = spawn_server(nd, "application/x-ndjson");
-    let cfg = AiSettings {
-        provider: "ollama".into(),
-        model: "qwen2.5".into(),
-        base_url: String::new(),
-        api_key: String::new(),
-        ollama_url: url,
-    };
+    let cfg = provider("ollama", url, "", "qwen2.5");
     let full = ai::chat_stream(&cfg, "test-stream-2", &[Msg { role: "user".into(), content: "hi".into() }], |_| {})
         .await
         .unwrap();
@@ -82,13 +82,7 @@ async fn ollama_ndjson_stream() {
 async fn openai_nonstream() {
     let json = "{\"choices\":[{\"message\":{\"content\":\"整段回答\"}}]}";
     let url = spawn_server(json, "application/json");
-    let cfg = AiSettings {
-        provider: "openai".into(),
-        model: "test".into(),
-        base_url: url,
-        api_key: String::new(),
-        ollama_url: String::new(),
-    };
+    let cfg = provider("openai", url, "", "test");
     let full = ai::chat_once(&cfg, &[Msg { role: "user".into(), content: "hi".into() }])
         .await
         .unwrap();

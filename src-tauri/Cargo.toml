@@ -4,6 +4,19 @@ version = "0.1.0"
 description = "Lightweight local-first notes & tasks (clean-room AppFlowy alternative)"
 license = "MIT"
 edition = "2021"
+default-run = "xin"
+
+[lib]
+name = "xin_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "xin"
+path = "src/main.rs"
+
+[[bin]]
+name = "xin-mcp"
+path = "src/bin/xin-mcp.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -13,11 +26,33 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
-tantivy = "0.27"
 reqwest = { version = "0.12", features = ["json", "stream"] }
 futures-util = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 tauri-plugin-notification = "2.8.1"
+pulldown-cmark = "0.13"
+ed25519-dalek = "2"
+sha2 = "0.10"
+base64 = "0.22"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+semver = "1"
+# 外部文件：GBK/UTF-16 等编码的探测与转换（已经是 reqwest 的传递依赖，离线可用）
+encoding_rs = "0.8"
+# 文件监听：原生事件 + 去抖/rename 合并（见 docs 里对比 VS Code / chokidar 的部分）
+notify = "9"
+notify-debouncer-full = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+# 原生文件打开对话框（IFileOpenDialog）+ ShellExecuteW，不引入额外插件
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
 codegen-units = 1

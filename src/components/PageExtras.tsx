@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ImagePlus, ListTree, MessageSquare, Send, Trash2, X } from "lucide-react";
+import { Bot, ImagePlus, ListTree, MessageSquare, Send, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import type { Page, PageComment } from "../api";
 import { useApp } from "../store";
@@ -158,7 +158,7 @@ export default function PageExtras({
           {unresolved > 0 && <span className="tb-count">{unresolved}</span>}
         </button>
         <button className="tool-btn" onClick={() => set({ aiOpen: true })} title="对当前文档用 AI">
-          ✨ AI
+          <Bot size={13} /> AI
         </button>
       </div>
 

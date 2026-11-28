@@ -1,12 +1,24 @@
 import { api } from "./api";
+import { useApp } from "./store";
 
 export const BRIDGE_BASE = "http://127.0.0.1:8788";
 export const inTauriEnv = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-/** Turn a workspace-relative attachment path into something the UI can load. */
+/**
+ * 把工作区相对路径（附件/封面）变成 webview 能加载的 URL。
+ *
+ * 统一走内核的 loopback 只读服务（`/attach/<rel>?t=<token>`，支持 Range）；
+ * 它和外部文件预览是同一条通道：随机端口 + 每次启动随机 token + 拒绝 `..`。
+ * 拿不到服务信息时退回旧行为（Tauri asset 协议 / bridge `/file/`）。
+ */
 export async function attachmentUrl(rel: string): Promise<string> {
   if (!rel) return "";
   if (/^(https?:|data:|blob:)/.test(rel)) return rel;
+  const assets = useApp.getState().assets;
+  if (assets) {
+    const enc = rel.split("/").map(encodeURIComponent).join("/");
+    return `${assets.base}/attach/${enc}?t=${encodeURIComponent(assets.token)}`;
+  }
   if (inTauriEnv) {
     const abs = await api.attachPath(rel);
     const { convertFileSrc } = await import("@tauri-apps/api/core");

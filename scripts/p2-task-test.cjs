@@ -3,7 +3,7 @@ const { spawn } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 
-const EXE = process.argv[2] || path.join(__dirname, "..", "src-tauri", "target", "debug", "xin.exe");
+const EXE = process.argv[2] || path.join(__dirname, "..", "src-tauri", "target", "debug", "xin-mcp.exe");
 const WS = path.join(process.env.TEMP, "xin-p2-ws");
 fs.rmSync(WS, { recursive: true, force: true });
 // The app refuses to recreate a vanished workspace, so create it before pointing config at it.
@@ -20,7 +20,7 @@ const restore = () => {
 // Always restore the user's config, including on assertion failure.
 process.on("exit", restore);
 fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
-fs.writeFileSync(cfgPath, JSON.stringify({ workspace: WS }));
+fs.writeFileSync(cfgPath, JSON.stringify({ workspace: WS, mcp: { enabled: true, policy: "all", tools: {} } }));
 
 const child = spawn(EXE, ["--mcp"], { stdio: ["pipe", "pipe", "inherit"] });
 let buf = "";
@@ -79,9 +79,9 @@ const assert = (c, m) => { if (!c) throw new Error("ASSERT FAIL: " + m); console
   const stillTitle = upd.data[String(dbs[0].fields[0].id)];
   assert(stillTitle === "写 P2 报告", "update_task keeps untouched fields (partial patch)");
 
-  await tool("update_task", { row_id: t2.id, delete: true });
+  await tool("delete_task", { row_id: t2.id });
   const after = await tool("list_tasks", {});
-  assert(after.rows.length === 1, "update_task delete=true removes row");
+  assert(after.rows.length === 1, "delete_task removes row");
 
   assert(fs.existsSync(path.join(WS, ".app", "index.sqlite")), "sqlite holds db rows");
 

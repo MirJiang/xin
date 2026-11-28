@@ -11,6 +11,9 @@ pub struct Database {
     pub name: String,
     pub created: i64,
     pub mtime: i64,
+    /// 数据库所在的文件夹（与页面树共用 folder 表）；None = 工作区根目录
+    #[serde(default)]
+    pub folder_id: Option<i64>,
     #[serde(default)]
     pub fields: Vec<Field>,
     #[serde(default)]
@@ -70,7 +73,8 @@ pub fn ensure_schema(db: &Connection) -> Result<(), String> {
            created INTEGER NOT NULL,
            mtime INTEGER NOT NULL,
            favorite INTEGER NOT NULL DEFAULT 0,
-           deleted_at INTEGER);
+           deleted_at INTEGER,
+           folder_id INTEGER);
          CREATE TABLE IF NOT EXISTS db_field(
            id INTEGER PRIMARY KEY AUTOINCREMENT,
            database_id INTEGER NOT NULL,
@@ -101,6 +105,7 @@ pub fn ensure_schema(db: &Connection) -> Result<(), String> {
     for (col, ty) in [
         ("favorite", "INTEGER NOT NULL DEFAULT 0"),
         ("deleted_at", "INTEGER"),
+        ("folder_id", "INTEGER"),
     ] {
         let exists: i64 = db
             .query_row(
@@ -135,20 +140,21 @@ fn opt_priority_options() -> Value {
 
 pub fn list_databases(db: &Connection) -> Result<Vec<Database>, String> {
     let mut st = db
-        .prepare("SELECT id,name,created,mtime FROM db_meta WHERE deleted_at IS NULL ORDER BY id")
+        .prepare("SELECT id,name,created,mtime,folder_id FROM db_meta ORDER BY id")
         .map_err(|e| e.to_string())?;
-    let metas: Vec<(i64, String, i64, i64)> = st
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+    let metas: Vec<(i64, String, i64, i64, Option<i64>)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
     let mut out = Vec::new();
-    for (id, name, created, mtime) in metas {
+    for (id, name, created, mtime, folder_id) in metas {
         out.push(Database {
             id,
             name,
             created,
             mtime,
+            folder_id,
             fields: list_fields(db, id)?,
             views: list_views(db, id)?,
             row_count: row_count(db, id)?,
@@ -159,16 +165,26 @@ pub fn list_databases(db: &Connection) -> Result<Vec<Database>, String> {
 }
 
 pub fn get_database(db: &Connection, id: i64) -> Result<Database, String> {
-    let (name, created, mtime) = db
-        .query_row("SELECT name,created,mtime FROM db_meta WHERE id=?1", [id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
-        })
+    let (name, created, mtime, folder_id) = db
+        .query_row(
+            "SELECT name,created,mtime,folder_id FROM db_meta WHERE id=?1",
+            [id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                ))
+            },
+        )
         .map_err(|e| format!("database {id} not found: {e}"))?;
     Ok(Database {
         id,
         name,
         created,
         mtime,
+        folder_id,
         fields: list_fields(db, id)?,
         views: list_views(db, id)?,
         row_count: row_count(db, id)?,
@@ -190,10 +206,19 @@ fn touch(db: &Connection, id: i64) -> Result<(), String> {
 }
 
 /// Creates a database with the given fields; if `fields` is empty uses the default task schema.
-pub fn create_database(db: &Connection, name: &str, fields: Option<Vec<(String, String, Value)>>) -> Result<Database, String> {
+/// `folder_id` places it in the page tree (None = workspace root).
+pub fn create_database(
+    db: &Connection,
+    name: &str,
+    fields: Option<Vec<(String, String, Value)>>,
+    folder_id: Option<i64>,
+) -> Result<Database, String> {
     let t = now();
-    db.execute("INSERT INTO db_meta(name,created,mtime) VALUES(?1,?2,?2)", params![name, t])
-        .map_err(|e| e.to_string())?;
+    db.execute(
+        "INSERT INTO db_meta(name,created,mtime,folder_id) VALUES(?1,?2,?2,?3)",
+        params![name, t, folder_id],
+    )
+    .map_err(|e| e.to_string())?;
     let id = db.last_insert_rowid();
     let field_defs = fields.unwrap_or_else(|| {
         vec![
@@ -427,16 +452,6 @@ pub fn delete_database(db: &Connection, id: i64) -> Result<(), String> {
     db.execute("DELETE FROM db_field WHERE database_id=?1", [id]).map_err(|e| e.to_string())?;
     db.execute("DELETE FROM db_view WHERE database_id=?1", [id]).map_err(|e| e.to_string())?;
     db.execute("DELETE FROM db_meta WHERE id=?1", [id]).map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-/// Soft delete: hide from lists but keep rows so it can be restored from trash.
-pub fn trash_database(db: &Connection, id: i64) -> Result<(), String> {
-    db.execute(
-        "UPDATE db_meta SET deleted_at=?1 WHERE id=?2",
-        params![now(), id],
-    )
-    .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -701,11 +716,11 @@ pub fn ensure_default_task_db(db: &Connection) -> Result<(), String> {
     ensure_schema(db)?;
     let n: i64 = db.query_row("SELECT COUNT(1) FROM db_meta", [], |r| r.get(0)).map_err(|e| e.to_string())?;
     if n == 0 {
-        create_database(db, "任务", None)?;
+        create_database(db, "任务", None, None)?;
     }
     // older workspaces: make sure every database has a calendar view when it has a date field
     let ids: Vec<i64> = {
-        let mut st = db.prepare("SELECT id FROM db_meta WHERE deleted_at IS NULL").map_err(|e| e.to_string())?;
+        let mut st = db.prepare("SELECT id FROM db_meta").map_err(|e| e.to_string())?;
         let rows = st
             .query_map([], |r| r.get(0))
             .map_err(|e| e.to_string())?
@@ -779,7 +794,7 @@ mod tests {
         delete_field(&c, f.id).unwrap();
         assert!(list_fields(&c, db_id).unwrap().iter().all(|x| x.id != f.id));
 
-        let extra = create_database(&c, "书籍", None).unwrap();
+        let extra = create_database(&c, "书籍", None, None).unwrap();
         assert_eq!(list_databases(&c).unwrap().len(), 2);
         delete_database(&c, extra.id).unwrap();
         assert_eq!(list_databases(&c).unwrap().len(), 1);
@@ -806,6 +821,7 @@ mod tests {
             &c,
             "无日期",
             Some(vec![("名称".into(), "text".into(), json!({}))]),
+            None,
         )
         .unwrap();
         assert!(create_view(&c, no_date.id, "日历", "calendar").is_err(), "calendar needs a date field");

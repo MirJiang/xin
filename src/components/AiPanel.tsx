@@ -1,22 +1,129 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, FileDown, FileUp, History, Plus, Sparkles, X } from "lucide-react";
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
+import { ArrowUp, Bot, FileDown, FileUp, History, MessageSquarePlus, Square, Trash2, X } from "lucide-react";
 import { api, onAiEvent } from "../api";
-import type { Msg } from "../api";
+import type { AiProvider, Msg } from "../api";
 import { useApp } from "../store";
 import { confirmDialog } from "../confirm";
 
+/** 面板宽度可以拖左边缘调，记在本地，下次打开还是它 */
+const W_KEY = "xin.aiPanelWidth";
+const W_DEFAULT = 480;
+const W_MIN = 320;
+const W_MAX = 900;
+const clampW = (w: number) => Math.max(W_MIN, Math.min(W_MAX, Math.round(w)));
+/** 输入框最多长到这么高，再多就自己滚 */
+const TA_MAX = 152;
+
 export default function AiPanel() {
-  const { chat, streaming, sel, insertMd, lastTask, set } = useApp();
+  const { chat, streaming, sel, insertMd, lastTask, set, config } = useApp();
   const [input, setInput] = useState("");
   const [sessionId, setSessionId] = useState<number | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [sessions, setSessions] = useState<
     { id: number; title: string; page_id: number | null; mtime: number }[]
   >([]);
+  /** 本次面板选中的 provider / 模型（可以在多条配置之间随便切） */
+  const [providerId, setProviderId] = useState("");
+  const [model, setModel] = useState("");
+  /** 每个 provider 拉到的可选模型，切过去过一次就有缓存 */
+  const [modelCache, setModelCache] = useState<Record<string, string[]>>({});
+  const [width, setWidth] = useState(() => clampW(Number(localStorage.getItem(W_KEY)) || W_DEFAULT));
+  const [resizing, setResizing] = useState(false);
+  const widthRef = useRef(width);
+  widthRef.current = width;
+  const drag = useRef<{ x: number; w: number } | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
+  const ta = useRef<HTMLTextAreaElement>(null);
   const streamBuf = useRef("");
   const lastStream = useRef<string | null>(null);
   const cancelled = useRef(false);
+
+  const providers = config?.ai.providers ?? [];
+  const active = providers.find((p) => p.id === providerId) ?? providers[0];
+
+  // 配置变了（首次载入 / 设置里改了）就对齐选中项
+  useEffect(() => {
+    if (!providers.length) return;
+    if (providers.some((p) => p.id === providerId)) return;
+    const next = providers.find((p) => p.id === config?.ai.active) ?? providers[0];
+    setProviderId(next.id);
+    setModel(next.model);
+  }, [providers, providerId, config]);
+
+  // 切 provider 时补一次「这个服务上有哪些模型」，结果缓存住
+  useEffect(() => {
+    if (!active) return;
+    const id = active.id;
+    let alive = true;
+    api
+      .aiModels(id)
+      .then((list) => {
+        if (alive) setModelCache((c) => ({ ...c, [id]: list }));
+      })
+      .catch(() => {
+        /* 拉不到就只显示配置里的默认模型 */
+      });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active?.id]);
+
+  const switchProvider = async (id: string) => {
+    setProviderId(id);
+    const c = useApp.getState().config;
+    if (!c || c.ai.active === id) return;
+    // 记住这次选择，下次打开面板还是它
+    const next = { ...c.ai, active: id };
+    try {
+      await api.aiSettingsSet(next);
+      set({ config: { ...c, ai: next } });
+    } catch {
+      /* 记忆失败不影响本次使用 */
+    }
+  };
+
+  /** 一个下拉框里同时选 provider 和模型：值编码成 "providerId|model" */
+  const modelsOf = (p: AiProvider) =>
+    Array.from(new Set([p.model, ...(modelCache[p.id] ?? [])].filter(Boolean)));
+  const selValue = active ? `${active.id}|${model || active.model || ""}` : "";
+  const pickModel = (v: string) => {
+    const cut = v.indexOf("|");
+    const pid = cut < 0 ? v : v.slice(0, cut);
+    const m = cut < 0 ? "" : v.slice(cut + 1);
+    setModel(m);
+    if (pid && pid !== providerId) void switchProvider(pid);
+  };
+
+  // 拖左边缘改宽度（面板在右边，往左拖 = 变宽）
+  const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { x: e.clientX, w: widthRef.current };
+    setResizing(true);
+  };
+  const onResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d) return;
+    setWidth(clampW(d.w - (e.clientX - d.x)));
+  };
+  const endResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!drag.current) return;
+    drag.current = null;
+    setResizing(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* 指针已经没了 */
+    }
+    localStorage.setItem(W_KEY, String(widthRef.current));
+  };
+  const nudge = (delta: number) => {
+    const w = clampW(widthRef.current + delta);
+    setWidth(w);
+    localStorage.setItem(W_KEY, String(w));
+  };
 
   // restore the persisted session for the current page (spec §5 chat_session/chat_message)
   useEffect(() => {
@@ -79,6 +186,14 @@ export default function AiPanel() {
     bottom.current?.scrollIntoView({ behavior: "smooth" });
   }, [chat]);
 
+  // 输入框跟着内容长高（最多 TA_MAX，之后自己滚）
+  useEffect(() => {
+    const el = ta.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, TA_MAX) + "px";
+  }, [input]);
+
   const push = (m: Msg) => set({ chat: [...useApp.getState().chat, m] });
 
   const send = async () => {
@@ -95,7 +210,7 @@ export default function AiPanel() {
     const id = crypto.randomUUID();
     lastStream.current = id;
     try {
-      await api.aiChat(id, history);
+      await api.aiChat(id, history, active?.id, model || active?.model);
       const answer = useApp.getState().chat[useApp.getState().chat.length - 1]?.content ?? "";
       if (sessionId != null && answer && !cancelled.current) await api.chatAppend(sessionId, "assistant", answer);
     } catch (e) {
@@ -118,7 +233,7 @@ export default function AiPanel() {
     push({ role: "assistant", content: "…" });
     if (sessionId != null) await api.chatAppend(sessionId, "user", `［${label}当前文档］`);
     try {
-      const text = await api.aiTask(kind, sel);
+      const text = await api.aiTask(kind, sel, active?.id, model || active?.model);
       const cur = [...useApp.getState().chat];
       cur[cur.length - 1] = { role: "assistant", content: text };
       set({ chat: cur, streaming: false, lastTask: kind });
@@ -137,20 +252,65 @@ export default function AiPanel() {
     set({ chat: [] });
   };
 
+  /** 下拉框里一个 provider 的选项；多个服务时才分组，只有一个时就是平铺 */
+  const optionsOf = (p: AiProvider) => {
+    const list = modelsOf(p);
+    if (!list.length) {
+      return [
+        <option key={p.id + "|"} value={`${p.id}|`}>
+          （未设置模型）
+        </option>,
+      ];
+    }
+    return list.map((m) => (
+      <option key={p.id + "|" + m} value={`${p.id}|${m}`}>
+        {m}
+      </option>
+    ));
+  };
+
   return (
-    <aside className="ai-panel">
+    <aside className={"ai-panel" + (resizing ? " resizing" : "")} style={{ width }}>
+      <div
+        className="ai-grip"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="拖动调整 AI 面板宽度"
+        aria-valuenow={width}
+        aria-valuemin={W_MIN}
+        aria-valuemax={W_MAX}
+        tabIndex={0}
+        title="拖动调整宽度（←/→ 也可以）"
+        onPointerDown={startResize}
+        onPointerMove={onResize}
+        onPointerUp={endResize}
+        onPointerCancel={endResize}
+        onKeyDown={(e: ReactKeyboardEvent<HTMLDivElement>) => {
+          if (e.key === "ArrowLeft") {
+            e.preventDefault();
+            nudge(24);
+          } else if (e.key === "ArrowRight") {
+            e.preventDefault();
+            nudge(-24);
+          }
+        }}
+      />
       <div className="ai-head">
-        <Sparkles size={15} />
-        <span>AI 助手</span>
-        <button className="icon-btn" title="历史会话" onClick={openSessions}>
-          <History size={15} />
-        </button>
-        <button className="icon-btn" title="新会话" onClick={newSession}>
-          <Plus size={15} />
-        </button>
-        <button className="icon-btn" title="清空会话" onClick={clearSession}>
-          <X size={15} />
-        </button>
+        <span className="ai-title">AI 助手</span>
+        <div className="ai-head-actions">
+          <button className="icon-btn" title="历史会话" aria-label="历史会话" onClick={openSessions}>
+            <History size={15} />
+          </button>
+          <button className="icon-btn" title="新会话" aria-label="新会话" onClick={newSession}>
+            <MessageSquarePlus size={15} />
+          </button>
+          <button className="icon-btn" title="清空会话" aria-label="清空会话" onClick={clearSession}>
+            <Trash2 size={15} />
+          </button>
+          <button className="icon-btn" title="关闭面板" aria-label="关闭面板" onClick={() => set({ aiOpen: false })}>
+            <X size={15} />
+          </button>
+        </div>
       </div>
       {historyOpen && (
         <div className="ai-history">
@@ -179,47 +339,80 @@ export default function AiPanel() {
         </button>
       </div>
       <div className="ai-msgs">
-        {chat.length === 0 && (
-          <div className="pane-empty">问点什么，或对当前文档用「总结 / 整理 / 续写」。先在设置里配好 provider。</div>
-        )}
-        {chat.map((m, i) => (
-          <div key={i} className={"msg " + m.role}>
-            <div className="msg-body">{m.content || (streaming && i === chat.length - 1 ? "…" : "")}</div>
-            {m.role === "assistant" && i === chat.length - 1 && !streaming && m.content && !m.content.startsWith("出错") && (
-              <div className="msg-actions">
-                {lastTask === "continue" && (
-                  <button onClick={() => insertMd?.(m.content, "append")}>
-                    <FileDown size={13} /> 插入续写
-                  </button>
-                )}
-                {lastTask === "organize" && (
-                  <button onClick={() => insertMd?.(m.content, "replace")}>
-                    <FileUp size={13} /> 替换文档
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        ))}
-        <div ref={bottom} />
+        <div className="ai-msgs-inner">
+          {chat.length === 0 && (
+            <div className="ai-empty">
+              <Bot size={34} strokeWidth={1.6} />
+              <div className="ai-empty-title">告诉我你想了解什么，我来帮你分析</div>
+              <div className="ai-empty-hint">上面三个按钮可以直接对当前文档做「总结 / 整理 / 续写」</div>
+            </div>
+          )}
+          {chat.map((m, i) => (
+            <div key={i} className={"msg " + m.role}>
+              <div className="msg-body">{m.content || (streaming && i === chat.length - 1 ? "…" : "")}</div>
+              {m.role === "assistant" && i === chat.length - 1 && !streaming && m.content && !m.content.startsWith("出错") && (
+                <div className="msg-actions">
+                  {lastTask === "continue" && (
+                    <button onClick={() => insertMd?.(m.content, "append")}>
+                      <FileDown size={13} /> 插入续写
+                    </button>
+                  )}
+                  {lastTask === "organize" && (
+                    <button onClick={() => insertMd?.(m.content, "replace")}>
+                      <FileUp size={13} /> 替换文档
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          ))}
+          <div ref={bottom} />
+        </div>
       </div>
-      <div className="ai-input">
-        <input
-          placeholder={streaming ? "回答中…（可点停止）" : "输入消息，Enter 发送"}
+      <div className="ai-composer">
+        <textarea
+          ref={ta}
+          rows={1}
           value={input}
-          disabled={streaming}
+          placeholder={
+            streaming ? "回答中…（点右下角可以停止）" : "输入你的问题，我来帮你分析…（Enter 发送，Shift+Enter 换行）"
+          }
           onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && send()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void send();
+            }
+          }}
         />
-        {streaming ? (
-          <button className="send stop" title="停止生成" onClick={stop}>
-            ■
-          </button>
-        ) : (
-          <button className="send" disabled={!input.trim()} onClick={send}>
-            <ArrowUp size={15} />
-          </button>
-        )}
+        <div className="ai-composer-bar">
+          <select
+            className="ai-model-pill"
+            aria-label="选择模型"
+            title={active ? `模型：${active.name} · ${model || active.model || "未设置"}` : "选择模型"}
+            value={selValue}
+            disabled={providers.length === 0}
+            onChange={(e) => pickModel(e.target.value)}
+          >
+            {providers.length === 0 && <option value="">未配置模型服务</option>}
+            {providers.length > 1
+              ? providers.map((p) => (
+                  <optgroup key={p.id} label={p.name}>
+                    {optionsOf(p)}
+                  </optgroup>
+                ))
+              : active && optionsOf(active)}
+          </select>
+          {streaming ? (
+            <button className="send stop" title="停止生成" aria-label="停止生成" onClick={stop}>
+              <Square size={11} fill="currentColor" />
+            </button>
+          ) : (
+            <button className="send" title="发送" aria-label="发送" disabled={!input.trim()} onClick={send}>
+              <ArrowUp size={15} />
+            </button>
+          )}
+        </div>
       </div>
     </aside>
   );

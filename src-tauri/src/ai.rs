@@ -1,6 +1,6 @@
 //! AI providers: OpenAI-compatible (incl. DeepSeek) over SSE, Ollama over NDJSON.
 //! One HTTP client (reqwest) covers both wire protocols.
-use crate::core::AiSettings;
+use crate::core::AiProvider;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -30,11 +30,11 @@ pub struct Msg {
     pub content: String,
 }
 
-fn endpoint(cfg: &AiSettings) -> (String, Value, bool) {
+fn endpoint(cfg: &AiProvider) -> (String, Value, bool) {
     // (url, body-extra, is_ollama)
-    if cfg.provider == "ollama" {
+    if cfg.kind == "ollama" {
         (
-            format!("{}/api/chat", cfg.ollama_url.trim_end_matches('/')),
+            format!("{}/api/chat", cfg.base_url.trim_end_matches('/')),
             json!({}),
             true,
         )
@@ -48,7 +48,7 @@ fn endpoint(cfg: &AiSettings) -> (String, Value, bool) {
 }
 
 async fn call(
-    cfg: &AiSettings,
+    cfg: &AiProvider,
     messages: &[Msg],
     stream: bool,
     stream_id: Option<&str>,
@@ -123,7 +123,7 @@ async fn call(
 }
 
 pub async fn chat_stream(
-    cfg: &AiSettings,
+    cfg: &AiProvider,
     stream_id: &str,
     messages: &[Msg],
     on_delta: impl FnMut(String),
@@ -132,15 +132,15 @@ pub async fn chat_stream(
     call(cfg, messages, true, Some(stream_id), on_delta).await
 }
 
-pub async fn chat_once(cfg: &AiSettings, messages: &[Msg]) -> Result<String, String> {
+pub async fn chat_once(cfg: &AiProvider, messages: &[Msg]) -> Result<String, String> {
     call(cfg, messages, false, None, |_| {}).await
 }
 
 /// Lists models the configured provider exposes (OpenAI `/models`, Ollama `/api/tags`).
-pub async fn list_models(cfg: &AiSettings) -> Result<Vec<String>, String> {
+pub async fn list_models(cfg: &AiProvider) -> Result<Vec<String>, String> {
     let client = reqwest::Client::new();
-    let (url, is_ollama) = if cfg.provider == "ollama" {
-        (format!("{}/api/tags", cfg.ollama_url.trim_end_matches('/')), true)
+    let (url, is_ollama) = if cfg.kind == "ollama" {
+        (format!("{}/api/tags", cfg.base_url.trim_end_matches('/')), true)
     } else {
         (format!("{}/models", cfg.base_url.trim_end_matches('/')), false)
     };
