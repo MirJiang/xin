@@ -851,7 +851,9 @@ export default function Sidebar({
           </>
         )}
 
-        {/* 外部：接进来的文件和文件夹放在一起（只记"门牌"，东西都留在原位置） */}
+        {/* 外部：有接入的文件/文件夹时才显示（没有就不占位置；拖入仍可随时接入） */}
+        {(extFiles.length > 0 || vaults.length > 0) && (
+          <>
         <div className="sec-head sec-head-row">
           <span>外部</span>
           <span className="sec-actions always">
@@ -903,10 +905,7 @@ export default function Sidebar({
             {f.missing && <span className="ext-badge">缺失</span>}
           </div>
         ))}
-        {extFiles.length === 0 && vaults.length === 0 && (
-          <div className="side-hint">
-            把文件或文件夹拖进窗口即可打开；也可以点上面的按钮选。东西留在原位置，不会复制进工作区。
-          </div>
+          </>
         )}
 
         {/* 工作区：页面树 + 工作区目录里散落的非页面文件（点一下才接入） */}
