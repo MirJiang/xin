@@ -27,15 +27,8 @@
     }
   },
   "bundle": {
-    "active": true,
-    "targets": ["nsis"],
+    "active": false,
     "externalBin": ["binaries/xin-mcp"],
-    "windows": {
-      "nsis": {
-        "installMode": "currentUser",
-        "displayLanguageSelector": false
-      }
-    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

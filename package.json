@@ -9,6 +9,8 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "sidecar": "node scripts/build-sidecar.cjs",
+    "installer": "node scripts/build-installer.cjs",
+    "build:installer": "tauri build --no-bundle && node scripts/build-installer.cjs",
     "tauri": "tauri"
   },
   "dependencies": {

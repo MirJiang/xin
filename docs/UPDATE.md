@@ -32,13 +32,17 @@ pnpm tauri build
 ## 2.5 安装器（每用户，无管理员）
 
 ```pwsh
-pnpm tauri build
-# 产物：src-tauri\target\release\bundle\nsis\xin_0.1.0_x64-setup.exe
+pnpm build:installer
+# 产物：src-tauri\target\release\bundle\inno\xin_0.1.0_x64-setup.exe
 ```
 
-- `bundle.windows.nsis.installMode = "currentUser"`，默认装到用户可写目录，**不需要 UAC**；
-- 安装包带 `xin.exe` + `xin-mcp.exe`；静默安装 `setup.exe /S /D=C:\path`，静默卸载
-  `uninstall.exe /S`；
+- Inno Setup 6.7 构建，**简体中文界面**；默认装到 `%LOCALAPPDATA%\xin`（用户可写），**不需要 UAC**；
+- 安装包带 `xin.exe`、`xin-mcp.exe` 和卸载程序；首次安装会检测 WebView2，缺失时用随包的
+  bootstrapper 安装（需要联网）；
+- 静默安装：`xin_0.1.0_x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=C:\path`；
+  静默卸载：`unins000.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`；
+- `tauri.conf.json` 已设 `bundle.active=false`：`pnpm tauri build` 只出 exe，不再出 NSIS 包；
+- 从旧 NSIS 版升级时，安装器会删掉旧的 `uninstall.exe` 和卸载注册项，不会出现两条「Xin」；
 - 未做 Authenticode（按决定），首次运行可能有 SmartScreen “未知发布者”；
 - `Program Files`/perMachine 不在自更新范围；更新器会明确报错，请用安装器或手动替换。
 

@@ -4,6 +4,7 @@ Tauri 2（Rust + 系统 WebView2）+ React/TypeScript/Vite + BlockNote 块编辑
 本地优先、单用户、离线可用；不做实时协同/CRDT/云账号。自有代码 MIT。
 
 - 规格书：[轻量AppFlowy替代_Tauri_构建规格书.md](轻量AppFlowy替代_Tauri_构建规格书.md)
+- 安装器：[中文安装器方案 A（Inno Setup）](docs/安装器改版-候选方案.md)
 - 验证报告：[P0](docs/P0-spike-验证报告.md) · [P1](docs/P1-MVP-验证报告.md) · [P2](docs/P2-数据库域-验证报告.md) · [P2.5 界面/菜单对齐 AppFlowy](docs/P2.5-界面菜单对齐AppFlowy-验证报告.md) · [P3 日历+Git 同步](docs/P3-日历与Git同步-验证报告.md) · [P3.5 交互与性能补强](docs/P3.5-交互与性能补强-验证报告.md) · P4：[MCP 权限与 AI 历史](docs/P4-1-MCP权限与AI历史-验证报告.md) · [提醒通知](docs/P4-2-提醒通知-验证报告.md) · [视图与表格可调](docs/P4-3-视图与表格可调-验证报告.md) · [表格批量与转换](docs/P4-4-表格批量与转换-验证报告.md) · [日历增强](docs/P4-5-日历增强-验证报告.md) · [页面树拖拽与多选](docs/P4-6-页面树拖拽与多选-验证报告.md) · [封面目录评论](docs/P4-7-页面级封面目录评论-验证报告.md) · [AI 增强](docs/P4-10-AI增强-验证报告.md) · [细节打磨（配色/搜索框/设置页）](docs/P4-12-细节打磨-验证报告.md) · [MCP v2 对照 dbx 审计](docs/MCP-v2-对照dbx-审计.md) · [MCP v3 拆分与 P0 修复](docs/MCP-v3-拆分与P0修复-验证报告.md) · [MCP v4 富文本/WAL/原子写/轮询](docs/MCP-v4-富文本与WAL-验证报告.md) · [MCP v5 表格与签名更新](docs/MCP-v5-表格与自动更新-验证报告.md) · [MCP v6 更新回滚与后台提示](docs/MCP-v6-更新回滚与后台提示-验证报告.md) · [MCP v7 安装器与启动健康检查](docs/MCP-v7-安装器与启动健康检查-验证报告.md) · [更新器 v8 下载与重启安装](docs/更新器-v8-下载与重启安装-验证报告.md) · [更新器 v9 左下角入口与弹窗](docs/更新器-v9-左下角入口与更新弹窗-验证报告.md) · [UI v10 顶栏与搜索弹窗](docs/UI-v10-顶栏与搜索弹窗-验证报告.md) · [搜索重构与导出](docs/搜索重构与导出-验证报告.md) · [Windows 自动更新](docs/UPDATE.md) · [更新器非目标清单（冻结）](docs/更新器-非目标清单.md)
 
 ## 开发
@@ -13,8 +14,13 @@ pnpm install
 pnpm tauri dev        # 桌面开发窗口（会先构建 xin-mcp sidecar）
 pnpm build            # 前端产物 dist/
 pnpm sidecar          # 只构建独立 MCP（debug）
+pnpm build:installer  # 构建中文安装器（Inno Setup 6.7+；产物在 src-tauri/target/release/bundle/inno/）
 cd src-tauri; cargo build --release --features tauri/custom-protocol   # 单文件 exe（内嵌 dist）
 ```
+
+> 安装器需要 Inno Setup 6.7+：`winget install --id JRSoftware.InnoSetup -e`。
+> `tauri.conf.json` 已关掉自带打包（`bundle.active=false`），`pnpm tauri build` 只出 exe；
+> 发布用的中文安装器走 `pnpm build:installer`。
 
 > 5173 被占用时 `tauri dev` 会直接失败（vite `strictPort`，报 `Port 5173 is already in use` /
 > `beforeDevCommand terminated with a non-zero status code`）：多半是上一次 `pnpm dev` 或崩掉的
