@@ -5,12 +5,14 @@ import { useCreateBlockNote } from "@blocknote/react";
 import { zh } from "@blocknote/core/locales";
 import { Check, Copy, Star } from "lucide-react";
 import { api } from "../api";
+import type { Page } from "../api";
 import { useThemeState } from "../theme";
-import { useApp } from "../store";
-import PageExtras from "./PageExtras";
+import { replacePage, useApp } from "../store";
+import { forgetAutoNamed, inlinePlainText, isAutoNamed, looksUntitled, titleFromInput } from "../newPage";
 
 export default function EditorPane({ id }: { id: number }) {
-  const { set, saveState, highlight } = useApp();
+  const { set, setDirty, saveState, highlight } = useApp();
+  const tabId = "page:" + id;
   const { theme } = useThemeState();
   const qc = useQueryClient();
   const { data } = useQuery({ queryKey: ["page", id], queryFn: () => api.pageLoad(id) });
@@ -28,19 +30,73 @@ export default function EditorPane({ id }: { id: number }) {
   const suppress = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   const revRef = useRef<number | null>(null);
+  /** 新页面：标题跟着第一行输入走（用户手动改名后停止） */
+  const autoTitle = useRef(false);
+  const autoTimer = useRef<number | undefined>(undefined);
+  const focusTimer = useRef<number | undefined>(undefined);
+  const titleRef = useRef("");
+  /** 自动命名设过的标题：轮询偶尔会拿回旧值，旧值不等于「用户手动改名」 */
+  const autoTitles = useRef<Set<string>>(new Set());
+  const alive = useRef(true);
+  const dirtyRef = useRef(false);
   const [copied, setCopied] = useState(false);
   /** 磁盘上的 rev 已变（MCP 或另一个窗口写入），本编辑器不能盲存 */
   const [conflict, setConflict] = useState<{ current: number } | null>(null);
 
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      window.clearTimeout(timer.current);
+      window.clearTimeout(autoTimer.current);
+      window.clearTimeout(focusTimer.current);
+      // 切页签/关页签前把最后一次改动落盘，避免定时器被清掉就丢
+      if (dirtyRef.current) {
+        void api
+          .pageSave(id, editor.document, revRef.current)
+          .then((saved) => {
+            revRef.current = saved.rev;
+            setDirty(tabId, false);
+          })
+          .catch(() => {});
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (!data || loaded.current) return;
     loaded.current = true;
     revRef.current = data.page.rev;
+    dirtyRef.current = false;
+    setDirty(tabId, false);
+    titleRef.current = data.page.title;
+    autoTitles.current.add(data.page.title);
+    autoTitle.current = isAutoNamed(id) || looksUntitled(data.page.title);
     suppress.current = true;
     editor.replaceBlocks(editor.document, data.blocks as never[]);
     window.setTimeout(() => (suppress.current = false), 50);
+    // 刚建的空页：直接把占位标题全选，用户输入即覆盖（不用先删「未命名」）
+    if (isAutoNamed(id) && looksUntitled(data.page.title)) {
+      focusTimer.current = window.setTimeout(() => {
+        if (!alive.current) return;
+        try {
+          const first = editor.document[0];
+          if (!first) return;
+          editor.setTextCursorPosition(first.id, "start");
+          editor.focus();
+          const el = document.querySelector(`[data-id="${first.id}"]`);
+          if (!el) return;
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+        } catch {
+          /* 编辑器还没挂好：用户点一下标题也能编辑 */
+        }
+      }, 120);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data]);
 
@@ -61,24 +117,6 @@ export default function EditorPane({ id }: { id: number }) {
     const timer = window.setInterval(tick, 4000);
     return () => window.clearInterval(timer);
   }, [id, conflict]);
-
-  useEffect(() => {
-    const insertMd = async (md: string, mode: "append" | "replace") => {
-      const blocks = await editor.tryParseMarkdownToBlocks(md);
-      suppress.current = true;
-      if (mode === "replace") {
-        editor.replaceBlocks(editor.document, blocks);
-      } else {
-        const last = editor.document[editor.document.length - 1];
-        editor.insertBlocks(blocks, last, "after");
-      }
-      window.setTimeout(() => (suppress.current = false), 50);
-      scheduleSave();
-    };
-    set({ insertMd });
-    return () => set({ insertMd: null });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor]);
 
   const [flashId, setFlashId] = useState<string | null>(null);
 
@@ -134,12 +172,15 @@ export default function EditorPane({ id }: { id: number }) {
       try {
         const saved = await api.pageSave(id, editor.document, revRef.current);
         revRef.current = saved.rev;
+        dirtyRef.current = false;
+        setDirty(tabId, false);
         setConflict(null);
         set({ saveState: "saved" });
       } catch (e) {
         const m = String(e).match(/REV_CONFLICT:(\d+)/);
         if (m) {
           setConflict({ current: Number(m[1]) });
+          setDirty(tabId, true);
           set({ saveState: "idle" });
         } else {
           console.error("page save failed", e);
@@ -149,12 +190,66 @@ export default function EditorPane({ id }: { id: number }) {
     }, 800);
   };
 
+  /**
+   * 新页面的标题跟用户输入的第一行走：默认名「未命名」只是占位，
+   * 一旦开始写就换成第一行（含文件名，后端 slug 再截 40 字符）。
+   */
+  const syncAutoTitle = async () => {
+    if (!autoTitle.current || conflict) return;
+    const blocks = editor.document as unknown as { content?: unknown }[];
+    const textOf = (b: { content?: unknown } | undefined) => titleFromInput(inlinePlainText(b?.content));
+    let next = textOf(blocks[0]);
+    // 第一块还是占位（或空）时，退而取文档里第一行真实内容，避免标题行没写完时永远是「未命名」
+    if (looksUntitled(titleRef.current) && (!next || looksUntitled(next))) {
+      const hit = blocks.find((b) => {
+        const t = textOf(b);
+        return t.length > 0 && !looksUntitled(t);
+      });
+      if (hit) next = textOf(hit);
+    }
+    if (!next || looksUntitled(next)) return;
+    // 侧栏 / 另一窗口已经手动改过名：以用户为准，停止自动命名
+    // （轮询可能拿回自动命名设过的旧标题，那种旧值不算用户改名，继续跟）
+    const storeTitle = useApp.getState().pages.find((p) => p.id === id)?.title;
+    if (
+      storeTitle != null &&
+      storeTitle !== titleRef.current &&
+      !autoTitles.current.has(storeTitle)
+    ) {
+      autoTitle.current = false;
+      forgetAutoNamed(id);
+      return;
+    }
+    if (next === titleRef.current) return;
+    try {
+      const saved = await api.pageRename(id, next);
+      titleRef.current = saved.title;
+      autoTitles.current.add(saved.title);
+      replacePage(saved);
+      qc.setQueryData(
+        ["page", id],
+        (old: { page: Page; blocks: unknown[]; markdown: string } | undefined) =>
+          old ? { ...old, page: saved } : old,
+      );
+    } catch (e) {
+      console.error("页面自动命名失败", e);
+    }
+  };
+
+  const scheduleAutoTitle = () => {
+    if (!autoTitle.current || conflict) return;
+    window.clearTimeout(autoTimer.current);
+    autoTimer.current = window.setTimeout(() => void syncAutoTitle(), 600);
+  };
+
   /** 放弃本地编辑，重新载入磁盘版本 */
   const reloadFromDisk = async () => {
     const fresh = await api.pageLoad(id);
     suppress.current = true;
     editor.replaceBlocks(editor.document, fresh.blocks as never[]);
     revRef.current = fresh.page.rev;
+    dirtyRef.current = false;
+    setDirty(tabId, false);
     qc.setQueryData(["page", id], fresh);
     setConflict(null);
     window.setTimeout(() => (suppress.current = false), 50);
@@ -164,6 +259,8 @@ export default function EditorPane({ id }: { id: number }) {
   const overwriteDisk = async () => {
     const saved = await api.pageSave(id, editor.document, null);
     revRef.current = saved.rev;
+    dirtyRef.current = false;
+    setDirty(tabId, false);
     setConflict(null);
     set({ saveState: "saved" });
   };
@@ -173,10 +270,6 @@ export default function EditorPane({ id }: { id: number }) {
     await navigator.clipboard.writeText(md);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1500);
-  };
-
-  const refreshPage = async () => {
-    qc.invalidateQueries({ queryKey: ["page", id] });
   };
 
   /** 收藏放在内容页（和导出按钮同一行），顶栏不再放页面级操作 */
@@ -217,7 +310,6 @@ export default function EditorPane({ id }: { id: number }) {
           </button>
         </div>
       )}
-      <PageExtras page={data.page} blocks={data.blocks} onRefresh={refreshPage} />
       {flashId && (
         <style>{`[data-id="${flashId}"]{background:var(--hl) !important;transition:background .3s}`}</style>
       )}
@@ -226,7 +318,12 @@ export default function EditorPane({ id }: { id: number }) {
           editor={editor}
           theme={theme}
           onChange={() => {
-            if (!suppress.current && loaded.current) scheduleSave();
+            if (!suppress.current && loaded.current) {
+              dirtyRef.current = true;
+              setDirty(tabId, true);
+              scheduleSave();
+              scheduleAutoTitle();
+            }
           }}
         />
       </div>

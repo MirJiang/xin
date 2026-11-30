@@ -12,11 +12,13 @@ import {
   Table2,
   Trash2,
   Layers,
+  X,
 } from "lucide-react";
 import { api } from "./api";
 import type { Database, Page } from "./api";
 import { copyText as copyString } from "./clipboard";
-import { keepTabs, openExtTab, tabKey, useApp, type Tab } from "./store";
+import { keepTabs, openAiTab, openExtTab, replacePage, tabKey, useApp, type Tab } from "./store";
+import { createUntitledPage, forgetAutoNamed } from "./newPage";
 import { inTauriEnv } from "./attach";
 import Sidebar from "./components/Sidebar";
 import TopBar from "./components/TopBar";
@@ -67,7 +69,7 @@ const RESIZE_GRIPS: { dir: ResizeDir; cls: string }[] = [
 ];
 
 function Shell() {
-  const { sel, selDb, selExt, selViewId, view, aiOpen, searchOpen, tabs, pages, dbs, extFiles, extDirty, wsSetup, set } =
+  const { sel, selDb, selExt, selViewId, view, searchOpen, tabs, pages, dbs, extFiles, extDirty, dirtyTabs, wsSetup, set } =
     useApp();
   // 拖动中：位置跟着光标走，图标按"文件 / 文件夹"切换（不再铺全屏遮罩）
   const [drag, setDrag] = useState<
@@ -178,7 +180,7 @@ function Shell() {
     };
   }, [refresh]);
 
-  /** 恢复上次的页签（页面 / 数据库 / 外部文件）；没有可恢复的就返回 false */
+  /** 恢复上次的页签（页面 / 数据库 / 外部文件 / AI）；没有可恢复的就返回 false */
   const restoreTabs = useCallback(async () => {
     const saved = await api.tabsList().catch(() => []);
     const s = useApp.getState();
@@ -186,11 +188,13 @@ function Shell() {
     const tabs: Tab[] = [];
     for (const t of saved) {
       const ok =
-        t.kind === "page"
-          ? s.pages.some((p) => p.id === t.ref_id)
-          : t.kind === "db"
-            ? s.dbs.some((d) => d.id === t.ref_id)
-            : s.extFiles.some((f) => f.id === t.ref_id);
+        t.kind === "ai"
+          ? true
+          : t.kind === "page"
+            ? s.pages.some((p) => p.id === t.ref_id)
+            : t.kind === "db"
+              ? s.dbs.some((d) => d.id === t.ref_id)
+              : s.extFiles.some((f) => f.id === t.ref_id);
       if (!ok) continue;
       if (!tabs.some((x) => tabKey(x) === `${t.kind}:${t.ref_id}`)) {
         tabs.push({ kind: t.kind as Tab["kind"], id: t.ref_id });
@@ -229,6 +233,17 @@ function Shell() {
       }
     }
     set({ ws: (await api.workspaceGet()).path, wsSetup: false });
+    // 首次启动/还没有 agent 时后台扫一遍本机（不阻塞界面）
+    const cur = useApp.getState().config;
+    if (cur && (cur.agents?.items?.length ?? 0) === 0) {
+      void api
+        .agentDiscover()
+        .then((agents) => {
+          const c2 = useApp.getState().config;
+          if (c2) set({ config: { ...c2, agents } });
+        })
+        .catch(() => {});
+    }
   }, [refresh, restoreTabs, set]);
 
   const boot = useCallback(async () => {
@@ -328,7 +343,8 @@ function Shell() {
         view: "editor",
         highlight: highlight ? { pageId: id, term: highlight } : null,
       });
-      qc.invalidateQueries({ queryKey: ["page", id] });
+      // 从别的页签切回来时丢掉旧缓存，避免 EditorPane 用旧 blocks 定格（tab 切换会卸载编辑器）
+      qc.removeQueries({ queryKey: ["page", id] });
     },
     [addTab, set],
   );
@@ -381,43 +397,119 @@ function Shell() {
     await adoptPaths(paths);
   }, [adoptPaths]);
 
-  /** 关闭页签；关的是当前页签就切到相邻一个 */
-  const closeTab = useCallback(
-    async (t: Tab) => {
+  /** 关闭一组页签：有 AI 页签或未保存内容时先确认；关掉当前页签就切到相邻一个 */
+  const closeTabs = useCallback(
+    async (targets: Tab[]) => {
+      if (!targets.length) return;
       const s = useApp.getState();
-      const idx = s.tabs.findIndex((x) => tabKey(x) === tabKey(t));
-      if (idx < 0) return;
-      if (t.kind === "ext" && s.extDirty[t.id]) {
-        if (!(await confirmDialog("这个文件还有未保存的修改，确定关闭？"))) return;
+      const hasAi = targets.some((t) => t.kind === "ai");
+      const dirtyExt = targets.filter((t) => t.kind === "ext" && s.extDirty[t.id]);
+      const dirtyPage = targets.filter((t) => t.kind === "page" && s.dirtyTabs[tabKey(t)]);
+      if (hasAi || dirtyExt.length || dirtyPage.length) {
+        const parts: string[] = [];
+        if (hasAi) parts.push("AI 页签");
+        if (dirtyExt.length) parts.push(`${dirtyExt.length} 个未保存的外部文件`);
+        if (dirtyPage.length) parts.push(`${dirtyPage.length} 个未保存的页面`);
+        const loss = dirtyExt.length || dirtyPage.length ? "，未保存的修改会丢失" : "";
+        if (
+          !(await confirmDialog(
+            `关闭 ${targets.length} 个页签？其中包含：${parts.join("、")}${loss}。`,
+          ))
+        ) {
+          return;
+        }
       }
-      const tabs = useApp.getState().tabs.filter((_, i) => i !== idx);
+      const drop = new Set(targets.map((t) => tabKey(t)));
+      const before = s.tabs;
+      const activeKey =
+        s.selExt != null
+          ? `ext:${s.selExt}`
+          : s.selDb != null
+            ? `db:${s.selDb}`
+            : s.sel != null
+              ? `page:${s.sel}`
+              : before.some((t) => t.kind === "ai")
+                ? "ai:0"
+                : "";
+      const activeClosed = drop.has(activeKey);
+      const idx = before.findIndex((t) => tabKey(t) === activeKey);
+      const tabs = before.filter((t) => !drop.has(tabKey(t)));
       set({ tabs });
-      const now = useApp.getState();
-      const isActive =
-        (t.kind === "page" && now.sel === t.id) ||
-        (t.kind === "db" && now.selDb === t.id) ||
-        (t.kind === "ext" && now.selExt === t.id);
-      if (!isActive) return;
-      const next = tabs[Math.min(idx, tabs.length - 1)];
+      if (!activeClosed) return;
+      // 优先右邻，其次左邻
+      const right = before.slice(idx + 1).find((t) => !drop.has(tabKey(t)));
+      const left = [...before.slice(0, idx)].reverse().find((t) => !drop.has(tabKey(t)));
+      const next = right ?? left;
       if (!next) {
         set({ sel: null, selDb: null, selExt: null });
         return;
       }
       if (next.kind === "page") void openPage(next.id);
       else if (next.kind === "db") openDb(next.id);
+      else if (next.kind === "ai") openAiTab();
       else openExtTab(next.id);
     },
     [openDb, openPage, set],
   );
 
+  const closeTab = useCallback((t: Tab) => void closeTabs([t]), [closeTabs]);
+
+  const tabMenu = useCallback(
+    (t: Tab, e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const idx = tabs.findIndex((x) => tabKey(x) === tabKey(t));
+      if (idx < 0) return;
+      const left = tabs.slice(0, idx);
+      const right = tabs.slice(idx + 1);
+      openContextMenu(e, [
+        {
+          key: "all",
+          label: "关闭所有",
+          icon: <X size={13} />,
+          onSelect: () => void closeTabs([...tabs]),
+        },
+        {
+          key: "current",
+          label: "关闭当前",
+          icon: <X size={13} />,
+          onSelect: () => void closeTabs([t]),
+        },
+        {
+          key: "right",
+          label: "关闭右侧",
+          icon: <X size={13} />,
+          disabled: right.length === 0,
+          onSelect: () => void closeTabs(right),
+        },
+        {
+          key: "left",
+          label: "关闭左侧",
+          icon: <X size={13} />,
+          disabled: left.length === 0,
+          onSelect: () => void closeTabs(left),
+        },
+      ]);
+    },
+    [tabs, closeTabs],
+  );
+
   // 当前文档被删掉后（sel/selDb/selExt 清空），自动落到还剩的页签上
   useEffect(() => {
     const s = useApp.getState();
-    if (s.view !== "editor" || s.sel != null || s.selDb != null || s.selExt != null || s.tabs.length === 0)
+    if (
+      s.view !== "editor" ||
+      s.sel != null ||
+      s.selDb != null ||
+      s.selExt != null ||
+      s.tabs.length === 0 ||
+      s.tabs.some((t) => t.kind === "ai")
+    )
       return;
     const last = s.tabs[s.tabs.length - 1];
     if (last.kind === "page") void openPage(last.id);
     else if (last.kind === "db") openDb(last.id);
+    else if (last.kind === "ai") openAiTab();
     else openExtTab(last.id);
   }, [sel, selDb, selExt, tabs, view, openPage, openDb]);
 
@@ -436,7 +528,12 @@ function Shell() {
             active:
               (x.kind === "page" && s.sel === x.id) ||
               (x.kind === "db" && s.selDb === x.id) ||
-              (x.kind === "ext" && s.selExt === x.id),
+              (x.kind === "ext" && s.selExt === x.id) ||
+              (x.kind === "ai" &&
+                s.sel == null &&
+                s.selDb == null &&
+                s.selExt == null &&
+                s.tabs.some((t) => t.kind === "ai")),
           })),
         )
         .catch(() => {});
@@ -498,10 +595,9 @@ function Shell() {
 
   const createPage = useCallback(
     async (folderId: number | null) => {
-      const name = await promptDialog("新建页面标题", "未命名");
-      if (name == null) return;
+      // 不再先问名字：直接建一个默认名的页面并打开，标题随后跟着第一行输入走
       try {
-        const p = await api.pageCreate(folderId, name.trim() || "未命名");
+        const p = await createUntitledPage(folderId);
         await refresh();
         openPage(p.id);
       } catch (e) {
@@ -570,8 +666,14 @@ function Shell() {
         onSelect: async () => {
           const n = await promptDialog("重命名页面", p.title);
           if (n == null || !n.trim()) return;
-          await api.pageRename(p.id, n.trim());
-          await refresh();
+          forgetAutoNamed(p.id);
+          try {
+            const saved = await api.pageRename(p.id, n.trim());
+            replacePage(saved);
+            await refresh();
+          } catch (e) {
+            await alertDialog(`重命名失败：${String(e)}`);
+          }
         },
       },
       {
@@ -701,6 +803,7 @@ function Shell() {
               dbs={dbs}
               extFiles={extFiles}
               extDirty={extDirty}
+              dirtyTabs={dirtyTabs}
               active={
                 view !== "editor"
                   ? null
@@ -710,14 +813,18 @@ function Shell() {
                       ? { kind: "db", id: selDb }
                       : sel != null
                         ? { kind: "page", id: sel }
-                        : null
+                        : tabs.some((t) => t.kind === "ai")
+                          ? { kind: "ai", id: 0 }
+                          : null
               }
               onActivate={(t) => {
                 if (t.kind === "page") void openPage(t.id);
                 else if (t.kind === "db") openDb(t.id);
+                else if (t.kind === "ai") openAiTab();
                 else openExtTab(t.id);
               }}
               onClose={closeTab}
+              onMenu={tabMenu}
             />
           </TopBar>
           <DueBanner onOpen={openDb} />
@@ -730,15 +837,16 @@ function Shell() {
               <DbPane key={selDb + ":" + (selViewId ?? 0)} id={selDb} />
             ) : sel != null ? (
               <EditorPane key={sel} id={sel} />
+            ) : tabs.some((t) => t.kind === "ai") ? (
+              <AiPanel />
             ) : (
               <div className="pane-empty">
-                左侧点「新建页面」写文档，或点下拉箭头新建数据库（表格/看板/日历）；也可以点右上角的机器人图标让 AI 帮忙；搜索用 Ctrl+F。
+                左侧点「新建页面」写文档，或点下拉箭头新建数据库（表格/看板/日历）；点右上角的机器人图标在页签里和本地 Agent 对话；搜索用 Ctrl+F。
                 外部文件直接拖进窗口就能打开（留在原位置，不复制）。
               </div>
             )}
           </div>
         </main>
-        {aiOpen && <AiPanel />}
       </div>
       {wsSetup && <WorkspaceSetup onDone={bootRest} />}
       {drag && (

@@ -1,0 +1,1312 @@
+//! Local agent discovery + a headless Claude Code chat adapter.
+//!
+//! Xin never implements the agent loop: it finds a locally installed CLI, spawns it
+//! with a headless JSON stream, maps events to the UI, and kills the process on stop.
+use crate::core::AgentInfo;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const CANDIDATES: &[&str] = &[
+    "claude",
+    "opencode",
+    "codex",
+    "gemini",
+    "cursor-agent",
+    "aider",
+    "qwen",
+    "dsh",
+];
+
+const SYSTEM_PROMPT: &str = "你在 Xin 桌面应用中运行。你有 xin MCP 工具（读页面、写文档、项目分析）；需要人工确认的步骤会提示用户去 Xin 的『项目分析』页操作。回答用中文，动作前先说一句要做什么。如果用户让你分析项目：先 list_projects / scan_project，读关键文件后用 propose_modules 提交业务模块，然后停下让用户去 Xin 确认，不要自己确认；确认后再逐模块 save_module_analysis 并写文档。";
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn kind_of(name: &str) -> String {
+    let n = name.to_ascii_lowercase();
+    if n.contains("claude") {
+        "claude".into()
+    } else if n.contains("opencode") {
+        "opencode".into()
+    } else if n.contains("codex") {
+        "codex".into()
+    } else if n.contains("gemini") {
+        "gemini".into()
+    } else if n.contains("cursor") {
+        "cursor".into()
+    } else if n.contains("aider") {
+        "aider".into()
+    } else if n.contains("qwen") {
+        "qwen".into()
+    } else if n.contains("dsh") {
+        "dsh".into()
+    } else {
+        n
+    }
+}
+
+fn display_name(kind: &str) -> String {
+    match kind {
+        "claude" => "Claude Code".into(),
+        "opencode" => "OpenCode".into(),
+        "codex" => "Codex".into(),
+        "gemini" => "Gemini CLI".into(),
+        "cursor" => "Cursor Agent".into(),
+        "aider" => "Aider".into(),
+        "qwen" => "Qwen CLI".into(),
+        "dsh" => "DeepSeek Harness".into(),
+        other => other.into(),
+    }
+}
+
+fn chat_supported(kind: &str) -> bool {
+    matches!(kind, "claude" | "opencode" | "codex" | "gemini" | "qwen" | "cursor")
+}
+
+fn is_experimental(kind: &str) -> bool {
+    matches!(kind, "codex" | "gemini" | "qwen" | "cursor")
+}
+
+fn fnv(path: &str) -> u32 {
+    let mut h: u32 = 0x811c9dc5;
+    for b in path.as_bytes() {
+        h ^= *b as u32;
+        h = h.wrapping_mul(0x01000193);
+    }
+    h
+}
+
+fn id_for(kind: &str, path: &str) -> String {
+    format!("{kind}-{:08x}", fnv(path))
+}
+
+fn search_roots() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        out.extend(std::env::split_paths(&path));
+    }
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+    if let Some(p) = &local {
+        out.push(p.join("pi-node").join("current"));
+        out.push(p.join("Programs"));
+        out.push(p.join("pnpm"));
+    }
+    if let Some(p) = &appdata {
+        out.push(p.join("npm"));
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        out.push(home.join(".local").join("bin"));
+        out.push(home.join(".cargo").join("bin"));
+        out.push(home.join(".bun").join("bin"));
+        out.push(home.join(".volta").join("bin"));
+        out.push(home.join(".npm-global").join("bin"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|p| seen.insert(p.to_string_lossy().to_ascii_lowercase()));
+    out
+}
+
+fn extensions() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["exe", "cmd", "bat", "ps1"]
+    } else {
+        &["", "sh"]
+    }
+}
+
+fn find_candidates(name: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for root in search_roots() {
+        for ext in extensions() {
+            let p = if ext.is_empty() {
+                root.join(name)
+            } else {
+                root.join(format!("{name}.{ext}"))
+            };
+            if p.is_file() {
+                out.push(p);
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|p| seen.insert(p.to_string_lossy().to_ascii_lowercase()));
+    out
+}
+
+/// `.cmd`/`.ps1` wrappers point at the real node_modules binary; prefer that so we
+/// don't depend on cmd.exe quoting for every chat turn.
+fn resolve_real(path: &Path) -> PathBuf {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext == "exe" || ext.is_empty() {
+        return path.to_path_buf();
+    }
+    let kind = kind_of(&path.to_string_lossy());
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let rels: &[&str] = match kind.as_str() {
+        "claude" => &["node_modules/@anthropic-ai/claude-code/bin/claude.exe"],
+        "opencode" => &["node_modules/opencode-ai/bin/opencode.exe"],
+        _ => &[],
+    };
+    for rel in rels {
+        let p = dir.join(rel);
+        if p.is_file() {
+            return p;
+        }
+    }
+    path.to_path_buf()
+}
+
+fn command_for(path: &Path) -> Command {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let cmd = if ext == "cmd" || ext == "bat" {
+        let mut c = Command::new("cmd");
+        c.arg("/C").arg(path);
+        c
+    } else if ext == "ps1" {
+        let mut c = Command::new("powershell");
+        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]);
+        c.arg(path);
+        c
+    } else {
+        Command::new(path)
+    };
+    cmd
+}
+
+#[cfg(windows)]
+fn quiet(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+#[cfg(not(windows))]
+fn quiet(_cmd: &mut Command) {}
+
+fn version_of(path: &Path) -> Option<String> {
+    let (tx, rx) = mpsc::channel();
+    let p = path.to_path_buf();
+    std::thread::spawn(move || {
+        let mut cmd = command_for(&p);
+        cmd.arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        quiet(&mut cmd);
+        let _ = tx.send(cmd.output());
+    });
+    let out = rx.recv_timeout(Duration::from_secs(4)).ok()?.ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().find(|l| !l.trim().is_empty())?;
+    Some(line.trim().to_string())
+}
+
+fn probe_path(path: &Path) -> Option<AgentInfo> {
+    let real = resolve_real(path);
+    let version = version_of(&real)?;
+    let stem = real
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| real.to_string_lossy().to_string());
+    let kind = kind_of(&stem);
+    let path_s = real.to_string_lossy().to_string();
+    Some(AgentInfo {
+        id: id_for(&kind, &path_s),
+        name: display_name(&kind),
+        kind: kind.clone(),
+        path: path_s,
+        version,
+        chat: chat_supported(&kind),
+        experimental: is_experimental(&kind),
+        source: "auto".into(),
+        last_seen: now(),
+    })
+}
+
+/// 老配置里的 `chat`/`experimental` 是旧版本写的；启动时按当前适配器矩阵刷新。
+pub fn refresh_flags(items: &mut [AgentInfo]) {
+    for a in items {
+        a.chat = chat_supported(&a.kind);
+        a.experimental = is_experimental(&a.kind);
+    }
+}
+
+/// Discover installed agent CLIs. Manual entries are preserved even when not found now.
+pub fn discover(existing: &[AgentInfo]) -> Vec<AgentInfo> {    let mut found: Vec<AgentInfo> = Vec::new();
+    for name in CANDIDATES {
+        for path in find_candidates(name) {
+            if let Some(mut info) = probe_path(&path) {
+                if existing.iter().any(|a| {
+                    a.source == "manual" && a.path.eq_ignore_ascii_case(&info.path)
+                }) {
+                    info.source = "manual".into();
+                }
+                if !found.iter().any(|x| x.path.eq_ignore_ascii_case(&info.path)) {
+                    found.push(info);
+                }
+            }
+        }
+    }
+    // keep manual paths the user added, even if not on PATH today
+    for old in existing.iter().filter(|a| a.source == "manual") {
+        if !found.iter().any(|x| x.path.eq_ignore_ascii_case(&old.path)) {
+            found.push(old.clone());
+        }
+    }
+    refresh_flags(&mut found);
+    found.sort_by(|a, b| {
+        b.chat
+            .cmp(&a.chat)
+            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    found
+}
+
+/// Probe a user-provided path (manual add).
+pub fn probe(path: &str) -> Result<AgentInfo, String> {
+    let p = PathBuf::from(path);
+    if !p.exists() {
+        return Err(format!("路径不存在：{path}"));
+    }
+    let mut info = probe_path(&p).ok_or_else(|| format!("无法执行 --version：{path}"))?;
+    info.source = "manual".into();
+    info.id = id_for(&info.kind, &info.path);
+    Ok(info)
+}
+
+/// 已知可直接传的模型名；OpenCode 走自己的 `models` 输出，其余给常用别名。
+pub fn models_for(agent: &AgentInfo) -> Result<Vec<String>, String> {
+    let known: &[&str] = match agent.kind.as_str() {
+        "claude" => &["sonnet", "opus", "haiku"],
+        "codex" => &["gpt-5-codex", "gpt-5", "o3"],
+        "gemini" => &["gemini-2.5-pro", "gemini-2.5-flash"],
+        "qwen" => &["qwen3-coder-plus", "qwen3-coder-flash"],
+        "cursor" => &["auto"],
+        "opencode" => &[],
+        _ => &[],
+    };
+    if !known.is_empty() {
+        return Ok(known.iter().map(|s| s.to_string()).collect());
+    }
+    if agent.kind != "opencode" {
+        return Ok(Vec::new());
+    }
+    let (tx, rx) = mpsc::channel();
+    let path = PathBuf::from(&agent.path);
+    std::thread::spawn(move || {
+        let mut cmd = command_for(&path);
+        cmd.arg("models")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        quiet(&mut cmd);
+        let _ = tx.send(cmd.output());
+    });
+    let out = rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|_| "读取模型列表超时".to_string())?
+        .map_err(|e| e.to_string())?;
+    let mut models: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.contains(' ') && l.contains('/'))
+        .map(|l| l.to_string())
+        .collect();
+    models.sort();
+    models.dedup();
+    models.truncate(120);
+    Ok(models)
+}
+
+// ---------- chat runner ----------
+
+#[derive(Serialize, Clone, Default)]
+pub struct Event {
+    pub kind: String,
+    pub text: String,
+    pub name: String,
+    pub detail: String,
+    pub session_id: String,
+    pub error: String,
+    pub cost: f64,
+    pub usage: Value,
+}
+
+impl Event {
+    fn new(kind: &str) -> Self {
+        Self {
+            kind: kind.into(),
+            ..Default::default()
+        }
+    }
+}
+
+pub struct TurnReq {
+    pub stream_id: String,
+    pub agent: AgentInfo,
+    pub prompt: String,
+    pub cwd: String,
+    pub resume: Option<String>,
+    pub permission: String,
+    pub model: Option<String>,
+    pub with_mcp: bool,
+    /// 当前在 Xin 里打开的文件/目录绝对路径（普通对话的上下文包）
+    pub context: Vec<String>,
+}
+
+struct StreamProc {
+    child: Child,
+    canceled: bool,
+}
+
+fn streams() -> &'static Mutex<HashMap<String, Arc<Mutex<StreamProc>>>> {
+    static S: OnceLock<Mutex<HashMap<String, Arc<Mutex<StreamProc>>>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn mcp_exe() -> Option<PathBuf> {
+    if let Some(p) = crate::mcp_host::sidecar_path() {
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let p = crate::mcp_host::staged_path();
+    p.is_file().then_some(p)
+}
+
+fn write_mcp_config(stream_id: &str) -> Option<PathBuf> {
+    let exe = mcp_exe()?;
+    let dir = std::env::temp_dir().join("xin-agent");
+    std::fs::create_dir_all(&dir).ok()?;
+    let safe: String = stream_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let path = dir.join(format!("{safe}.json"));
+    let cfg = json!({ "mcpServers": { "xin": { "command": exe.to_string_lossy(), "args": [] } } });
+    std::fs::write(&path, cfg.to_string()).ok()?;
+    Some(path)
+}
+
+fn tool_detail(input: &Value) -> String {
+    for key in ["file_path", "path", "command", "pattern", "query", "url", "description"] {
+        if let Some(s) = input.get(key).and_then(|v| v.as_str()) {
+            let s = s.replace('\n', " ");
+            return s.chars().take(160).collect();
+        }
+    }
+    let s = input.to_string().replace('\n', " ");
+    s.chars().take(160).collect()
+}
+
+#[derive(Default)]
+struct ParseState {
+    session: String,
+    text: String,
+    partial: bool,
+    done: bool,
+    cost: f64,
+    usage: Value,
+}
+
+fn parse_claude_line(line: &str, st: &mut ParseState) -> Vec<Event> {
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return Vec::new();
+    };
+    if let Some(sid) = v.get("session_id").and_then(|x| x.as_str()) {
+        if !sid.is_empty() {
+            st.session = sid.to_string();
+        }
+    }
+    let ty = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+    let mut ev = Vec::new();
+    match ty {
+        "system" => {
+            if v.get("subtype").and_then(|x| x.as_str()) == Some("init") {
+                let mut e = Event::new("started");
+                e.session_id = st.session.clone();
+                ev.push(e);
+            }
+        }
+        "stream_event" => {
+            let e = &v["event"];
+            if e.get("type").and_then(|x| x.as_str()) == Some("content_block_delta") {
+                let d = &e["delta"];
+                if d.get("type").and_then(|x| x.as_str()) == Some("text_delta") {
+                    if let Some(t) = d.get("text").and_then(|x| x.as_str()) {
+                        if !t.is_empty() {
+                            st.partial = true;
+                            st.text.push_str(t);
+                            let mut out = Event::new("delta");
+                            out.text = t.to_string();
+                            ev.push(out);
+                        }
+                    }
+                }
+            }
+        }
+        "assistant" => {
+            if let Some(items) = v["message"]["content"].as_array() {
+                for item in items {
+                    match item.get("type").and_then(|x| x.as_str()).unwrap_or("") {
+                        "text" => {
+                            if !st.partial {
+                                if let Some(t) = item.get("text").and_then(|x| x.as_str()) {
+                                    if !t.is_empty() {
+                                        st.text.push_str(t);
+                                        let mut out = Event::new("delta");
+                                        out.text = t.to_string();
+                                        ev.push(out);
+                                    }
+                                }
+                            }
+                        }
+                        "tool_use" => {
+                            let mut out = Event::new("tool");
+                            out.name = item
+                                .get("name")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("tool")
+                                .to_string();
+                            out.detail = item.get("input").map(tool_detail).unwrap_or_default();
+                            ev.push(out);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            st.partial = false;
+        }
+        "result" => {
+            if let Some(c) = v.get("total_cost_usd").and_then(|x| x.as_f64()) {
+                st.cost = c;
+            }
+            if let Some(u) = v.get("usage") {
+                st.usage = u.clone();
+            }
+            let is_error = v.get("is_error").and_then(|x| x.as_bool()).unwrap_or(false);
+            let result = v.get("result").and_then(|x| x.as_str()).unwrap_or("");
+            if st.text.is_empty() && !result.is_empty() {
+                st.text = result.to_string();
+                let mut out = Event::new("delta");
+                out.text = result.to_string();
+                ev.push(out);
+            }
+            let mut done = Event::new("done");
+            done.session_id = st.session.clone();
+            done.cost = st.cost;
+            done.usage = st.usage.clone();
+            done.text = st.text.clone();
+            if is_error {
+                done.error = result.to_string();
+            }
+            st.done = true;
+            ev.push(done);
+        }
+        "error" => {
+            let mut e = Event::new("error");
+            e.error = v
+                .get("error")
+                .and_then(|x| x.as_str())
+                .or_else(|| v.get("message").and_then(|x| x.as_str()))
+                .unwrap_or("agent 报错")
+                .to_string();
+            ev.push(e);
+        }
+        _ => {}
+    }
+    ev
+}
+
+fn parse_opencode_line(line: &str, st: &mut ParseState) -> Vec<Event> {
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return Vec::new();
+    };
+    if let Some(sid) = v
+        .get("sessionID")
+        .and_then(|x| x.as_str())
+        .or_else(|| v.get("part").and_then(|p| p.get("sessionID")).and_then(|x| x.as_str()))
+    {
+        if !sid.is_empty() {
+            st.session = sid.to_string();
+        }
+    }
+    let ty = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+    let part = &v["part"];
+    let mut ev = Vec::new();
+    match ty {
+        "text" => {
+            if let Some(t) = part.get("text").and_then(|x| x.as_str()) {
+                if !t.is_empty() {
+                    st.text.push_str(t);
+                    let mut out = Event::new("delta");
+                    out.text = t.to_string();
+                    ev.push(out);
+                }
+            }
+        }
+        "tool_use" => {
+            let mut out = Event::new("tool");
+            out.name = part
+                .get("tool")
+                .and_then(|x| x.as_str())
+                .unwrap_or("tool")
+                .to_string();
+            out.detail = part
+                .get("state")
+                .and_then(|s| s.get("title").or_else(|| s.get("input")))
+                .map(|v| match v {
+                    Value::String(s) => s.chars().take(160).collect(),
+                    other => tool_detail(other),
+                })
+                .unwrap_or_default();
+            ev.push(out);
+        }
+        "step_finish" => {
+            if let Some(c) = part.get("cost").and_then(|x| x.as_f64()) {
+                st.cost = c;
+            }
+            if let Some(t) = part.get("tokens") {
+                st.usage = t.clone();
+            }
+        }
+        "error" => {
+            let mut e = Event::new("error");
+            e.error = v
+                .get("error")
+                .and_then(|x| x.as_str())
+                .or_else(|| v.get("message").and_then(|x| x.as_str()))
+                .unwrap_or("agent 报错")
+                .to_string();
+            ev.push(e);
+        }
+        _ => {}
+    }
+    ev
+}
+
+fn text_value(v: &Value) -> String {
+    if let Some(s) = v.as_str() {
+        return s.to_string();
+    }
+    if let Some(a) = v.as_array() {
+        let mut out = String::new();
+        for part in a {
+            if let Some(t) = part.get("text").and_then(|x| x.as_str()) {
+                out.push_str(t);
+            } else if let Some(t) = part.as_str() {
+                out.push_str(t);
+            }
+        }
+        return out;
+    }
+    v.get("text")
+        .and_then(|x| x.as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn parse_codex_line(line: &str, st: &mut ParseState) -> Vec<Event> {
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return Vec::new();
+    };
+    if let Some(sid) = v
+        .get("thread_id")
+        .and_then(|x| x.as_str())
+        .or_else(|| v.get("thread").and_then(|t| t.get("id")).and_then(|x| x.as_str()))
+        .or_else(|| v.get("session_id").and_then(|x| x.as_str()))
+    {
+        if !sid.is_empty() {
+            st.session = sid.to_string();
+        }
+    }
+    let ty = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+    let mut ev = Vec::new();
+    match ty {
+        "thread.started" | "session.created" => {
+            let mut e = Event::new("started");
+            e.session_id = st.session.clone();
+            ev.push(e);
+        }
+        "item.completed" | "item.updated" => {
+            let item = &v["item"];
+            let kind = item.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            match kind {
+                "agent_message" | "assistant_message" | "text" => {
+                    let t = text_value(item.get("text").unwrap_or(&Value::Null));
+                    if !t.is_empty() {
+                        st.text.push_str(&t);
+                        let mut out = Event::new("delta");
+                        out.text = t;
+                        ev.push(out);
+                    }
+                }
+                "command_execution" | "shell" => {
+                    let mut out = Event::new("tool");
+                    out.name = "Bash".into();
+                    out.detail = item
+                        .get("command")
+                        .or_else(|| item.get("input"))
+                        .map(tool_detail)
+                        .unwrap_or_default();
+                    ev.push(out);
+                }
+                "file_change" | "patch" => {
+                    let mut out = Event::new("tool");
+                    out.name = "Edit".into();
+                    out.detail = item
+                        .get("changes")
+                        .or_else(|| item.get("path"))
+                        .map(tool_detail)
+                        .unwrap_or_default();
+                    ev.push(out);
+                }
+                "mcp_tool_call" => {
+                    let mut out = Event::new("tool");
+                    out.name = item
+                        .get("tool")
+                        .or_else(|| item.get("name"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("MCP")
+                        .to_string();
+                    out.detail = item.get("arguments").map(tool_detail).unwrap_or_default();
+                    ev.push(out);
+                }
+                _ => {}
+            }
+        }
+        "turn.completed" | "result" => {
+            if let Some(u) = v.get("usage") {
+                st.usage = u.clone();
+            }
+            st.done = true;
+            let mut done = Event::new("done");
+            done.session_id = st.session.clone();
+            done.text = st.text.clone();
+            done.usage = st.usage.clone();
+            ev.push(done);
+        }
+        "turn.failed" | "error" => {
+            let mut e = Event::new("error");
+            e.error = v
+                .get("error")
+                .and_then(|x| x.as_str())
+                .or_else(|| v.get("message").and_then(|x| x.as_str()))
+                .unwrap_or("agent 报错")
+                .to_string();
+            ev.push(e);
+        }
+        _ => {}
+    }
+    ev
+}
+
+fn parse_gemini_line(line: &str, st: &mut ParseState) -> Vec<Event> {
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return Vec::new();
+    };
+    if let Some(sid) = v
+        .get("session_id")
+        .and_then(|x| x.as_str())
+        .or_else(|| v.get("sessionId").and_then(|x| x.as_str()))
+    {
+        if !sid.is_empty() {
+            st.session = sid.to_string();
+        }
+    }
+    let ty = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+    let mut ev = Vec::new();
+    match ty {
+        "init" | "started" => {
+            let mut e = Event::new("started");
+            e.session_id = st.session.clone();
+            ev.push(e);
+        }
+        "message" | "assistant" => {
+            let role = v.get("role").and_then(|x| x.as_str()).unwrap_or("assistant");
+            if role == "assistant" || role == "model" {
+                let t = text_value(v.get("content").unwrap_or(&Value::Null));
+                if !t.is_empty() {
+                    st.text.push_str(&t);
+                    let mut out = Event::new("delta");
+                    out.text = t;
+                    ev.push(out);
+                }
+            }
+        }
+        "tool_use" | "tool_call" => {
+            let mut out = Event::new("tool");
+            out.name = v
+                .get("name")
+                .or_else(|| v.get("tool_name"))
+                .or_else(|| v.get("tool"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("tool")
+                .to_string();
+            out.detail = v
+                .get("parameters")
+                .or_else(|| v.get("input"))
+                .map(tool_detail)
+                .unwrap_or_default();
+            ev.push(out);
+        }
+        "result" | "finished" | "turn.completed" => {
+            if let Some(u) = v.get("stats").or_else(|| v.get("usage")) {
+                st.usage = u.clone();
+            }
+            st.done = true;
+            let mut done = Event::new("done");
+            done.session_id = st.session.clone();
+            done.text = st.text.clone();
+            done.usage = st.usage.clone();
+            ev.push(done);
+        }
+        "error" => {
+            let mut e = Event::new("error");
+            e.error = v
+                .get("error")
+                .and_then(|x| x.as_str())
+                .or_else(|| v.get("message").and_then(|x| x.as_str()))
+                .unwrap_or("agent 报错")
+                .to_string();
+            ev.push(e);
+        }
+        _ => {}
+    }
+    ev
+}
+
+fn emit_done(
+    emit: &Arc<dyn Fn(Event) + Send + Sync>,
+    st: &ParseState,
+    canceled: bool,
+    error: Option<String>,
+) {
+    let mut e = Event::new("done");
+    e.session_id = st.session.clone();
+    e.text = st.text.clone();
+    e.cost = st.cost;
+    e.usage = st.usage.clone();
+    if canceled {
+        e.error = "已停止".into();
+    } else if let Some(err) = error {
+        e.error = err;
+    }
+    emit(e);
+}
+
+fn clean_mcp(path: &Option<PathBuf>) {
+    if let Some(p) = path {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+fn context_pack(req: &mut TurnReq) -> Vec<PathBuf> {
+    let mut shown: Vec<(String, bool)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for raw in req.context.iter().take(20) {
+        let p = PathBuf::from(raw.trim());
+        if raw.trim().is_empty() || !p.exists() {
+            continue;
+        }
+        let key = p.to_string_lossy().to_ascii_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        let is_dir = p.is_dir();
+        shown.push((p.to_string_lossy().to_string(), is_dir));
+        let dir = if is_dir {
+            p.clone()
+        } else {
+            p.parent().map(Path::to_path_buf).unwrap_or(p.clone())
+        };
+        let dir_key = dir.to_string_lossy().to_ascii_lowercase();
+        if dir.is_dir()
+            && !dirs
+                .iter()
+                .any(|d| d.to_string_lossy().to_ascii_lowercase() == dir_key)
+        {
+            dirs.push(dir);
+        }
+    }
+    if shown.is_empty() {
+        return dirs;
+    }
+    let list = shown
+        .iter()
+        .map(|(path, is_dir)| format!("- {path}{}", if *is_dir { " (目录)" } else { "" }))
+        .collect::<Vec<_>>()
+        .join("\n");
+    req.prompt = format!(
+        "[用户当前在 Xin 里打开的内容]\n{list}\n这些是当前对话的上下文。需要时直接读取/搜索这些路径；不要修改文件，除非用户明确要求。\n\n{}",
+        req.prompt
+    );
+    dirs.truncate(16);
+    dirs
+}
+
+fn claude_cmd(req: &TurnReq, mcp: &Option<PathBuf>, extra_dirs: &[PathBuf]) -> Command {
+    let mut cmd = command_for(Path::new(&req.agent.path));
+    cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
+    if let Some(resume) = req.resume.as_deref().filter(|s| !s.is_empty()) {
+        cmd.args(["--resume", resume]);
+    }
+    let mode = match req.permission.as_str() {
+        "full" => "bypassPermissions",
+        _ => "dontAsk",
+    };
+    cmd.args(["--permission-mode", mode]);
+    let read_tools = "Read,Grep,Glob,LS,ToolSearch,mcp__xin__list_projects,mcp__xin__get_module_map,mcp__xin__get_analysis_status";
+    let doc_tools = format!(
+        "{read_tools},mcp__xin__scan_project,mcp__xin__propose_modules,mcp__xin__save_module_analysis,mcp__xin__write_project_doc"
+    );
+    match req.permission.as_str() {
+        "full" => {}
+        "read" => {
+            cmd.args(["--allowedTools", read_tools]);
+            cmd.args(["--disallowedTools", "Edit,Write,Bash,NotebookEdit"]);
+            cmd.args(["--permission-prompts", "none"]);
+        }
+        _ => {
+            cmd.args(["--allowedTools", doc_tools.as_str()]);
+            cmd.args(["--disallowedTools", "Edit,Write,Bash,NotebookEdit"]);
+            cmd.args(["--permission-prompts", "none"]);
+        }
+    }
+    if let Some(p) = mcp {
+        cmd.arg("--mcp-config").arg(p);
+    }
+    for dir in extra_dirs {
+        if !dir
+            .to_string_lossy()
+            .eq_ignore_ascii_case(req.cwd.as_str())
+        {
+            cmd.arg("--add-dir").arg(dir);
+        }
+    }
+    cmd.args(["--append-system-prompt", SYSTEM_PROMPT]);
+    if let Some(model) = req.model.as_deref().filter(|s| !s.is_empty()) {
+        cmd.args(["--model", model]);
+    }
+    cmd.args(["--max-budget-usd", "2"]);
+    cmd.arg(&req.prompt);
+    cmd
+}
+
+fn opencode_cmd(req: &TurnReq) -> Command {
+    let mut cmd = command_for(Path::new(&req.agent.path));
+    cmd.args(["run", "--format", "json", "--dir"]).arg(&req.cwd);
+    if let Some(resume) = req.resume.as_deref().filter(|s| !s.is_empty()) {
+        cmd.args(["--session", resume]);
+    }
+    if let Some(model) = req.model.as_deref().filter(|s| !s.is_empty()) {
+        cmd.args(["--model", model]);
+    }
+    match req.permission.as_str() {
+        "read" => {
+            cmd.args(["--agent", "plan"]);
+            cmd.env("OPENCODE_PERMISSION", r#"{"edit":"deny","bash":"deny"}"#);
+        }
+        "full" => {
+            cmd.arg("--auto");
+            cmd.env("OPENCODE_PERMISSION", r#"{"edit":"allow","bash":"allow"}"#);
+        }
+        _ => {
+            cmd.env("OPENCODE_PERMISSION", r#"{"edit":"deny","bash":"deny"}"#);
+        }
+    }
+    cmd.arg(&req.prompt);
+    cmd
+}
+
+fn codex_cmd(req: &TurnReq) -> Command {
+    let mut cmd = command_for(Path::new(&req.agent.path));
+    cmd.arg("exec");
+    if let Some(resume) = req.resume.as_deref().filter(|s| !s.is_empty()) {
+        cmd.arg("resume").arg(resume);
+    }
+    cmd.args(["--json", "--cd"]).arg(&req.cwd);
+    let sandbox = match req.permission.as_str() {
+        "read" => "read-only",
+        "full" => "danger-full-access",
+        _ => "workspace-write",
+    };
+    cmd.args(["--skip-git-repo-check", "--sandbox", sandbox]);
+    if let Some(model) = req.model.as_deref().filter(|s| !s.is_empty()) {
+        cmd.args(["--model", model]);
+    }
+    cmd.arg(&req.prompt);
+    cmd
+}
+
+fn gemini_cmd(req: &TurnReq) -> Command {
+    let mut cmd = command_for(Path::new(&req.agent.path));
+    cmd.args(["-p", &req.prompt, "--output-format", "stream-json"]);
+    let approval = match req.permission.as_str() {
+        "read" => "plan",
+        "full" => "yolo",
+        _ => "default",
+    };
+    cmd.args(["--approval-mode", approval]);
+    if let Some(resume) = req.resume.as_deref().filter(|s| !s.is_empty()) {
+        cmd.args(["--resume", resume]);
+    }
+    if let Some(model) = req.model.as_deref().filter(|s| !s.is_empty()) {
+        cmd.args(["--model", model]);
+    }
+    cmd
+}
+
+fn cursor_cmd(req: &TurnReq) -> Command {
+    let mut cmd = command_for(Path::new(&req.agent.path));
+    cmd.args(["-p", &req.prompt, "--output-format", "stream-json", "--verbose"]);
+    if let Some(resume) = req.resume.as_deref().filter(|s| !s.is_empty()) {
+        cmd.args(["--resume", resume]);
+    }
+    if req.permission == "full" {
+        cmd.arg("--force");
+    }
+    if let Some(model) = req.model.as_deref().filter(|s| !s.is_empty()) {
+        cmd.args(["--model", model]);
+    }
+    cmd
+}
+
+fn run_stream(
+    mut cmd: Command,
+    req: &TurnReq,
+    emit: Arc<dyn Fn(Event) + Send + Sync>,
+    parse: fn(&str, &mut ParseState) -> Vec<Event>,
+    cleanup: Option<PathBuf>,
+) -> Result<(), String> {
+    cmd.current_dir(&req.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    quiet(&mut cmd);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            clean_mcp(&cleanup);
+            return Err(format!("启动 agent 失败：{e}"));
+        }
+    };
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let proc = Arc::new(Mutex::new(StreamProc { child, canceled: false }));
+    streams()
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(req.stream_id.clone(), proc.clone());
+
+    let timeout_id = req.stream_id.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(180));
+        let active = streams()
+            .lock()
+            .ok()
+            .map(|m| m.contains_key(&timeout_id))
+            .unwrap_or(false);
+        if active {
+            cancel(&timeout_id);
+        }
+    });
+
+    let stderr_buf = Arc::new(Mutex::new(String::new()));
+    if let Some(err) = stderr {
+        let buf = stderr_buf.clone();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(err);
+            for line in reader.lines().map_while(Result::ok) {
+                let mut b = buf.lock().unwrap();
+                if b.len() < 8192 {
+                    b.push_str(&line);
+                    b.push('\n');
+                }
+            }
+        });
+    }
+
+    let sid = req.stream_id.clone();
+    let emit2 = emit.clone();
+    let cleanup2 = cleanup.clone();
+    let stderr2 = stderr_buf.clone();
+    std::thread::spawn(move || {
+        let mut st = ParseState::default();
+        if let Some(out) = stdout {
+            let reader = BufReader::new(out);
+            for line in reader.lines().map_while(Result::ok) {
+                for ev in parse(&line, &mut st) {
+                    if ev.kind == "done" {
+                        clean_mcp(&cleanup2);
+                    }
+                    emit2(ev);
+                }
+            }
+        }
+        let proc = streams().lock().ok().and_then(|mut m| m.remove(&sid));
+        let canceled = proc
+            .as_ref()
+            .and_then(|p| p.lock().ok().map(|p| p.canceled))
+            .unwrap_or(false);
+        let status = proc.and_then(|p| {
+            let mut guard = p.lock().ok()?;
+            guard.child.wait().ok()
+        });
+        clean_mcp(&cleanup2);
+        if !st.done {
+            let err = stderr2.lock().map(|b| b.trim().to_string()).unwrap_or_default();
+            let success = status.as_ref().map(|s| s.success()).unwrap_or(false);
+            let msg = if !err.is_empty() {
+                err.chars().take(600).collect::<String>()
+            } else if success {
+                String::new()
+            } else {
+                status
+                    .map(|s| format!("agent 退出（{}）", s))
+                    .unwrap_or_else(|| "agent 已退出".into())
+            };
+            emit_done(
+                &emit2,
+                &st,
+                canceled,
+                if canceled || msg.is_empty() { None } else { Some(msg) },
+            );
+        }
+    });
+    Ok(())
+}
+
+pub fn start_turn(
+    mut req: TurnReq,
+    emit: Arc<dyn Fn(Event) + Send + Sync>,
+) -> Result<(), String> {
+    if !chat_supported(&req.agent.kind) {
+        return Err(format!("暂不支持在 Xin 里对话：{}", req.agent.name));
+    }
+    let cwd = PathBuf::from(&req.cwd);
+    if !cwd.is_dir() {
+        return Err(format!("工作目录不存在：{}", req.cwd));
+    }
+    let extra_dirs = context_pack(&mut req);
+    let (cmd, parse, cleanup): (Command, fn(&str, &mut ParseState) -> Vec<Event>, Option<PathBuf>) =
+        match req.agent.kind.as_str() {
+            "claude" => {
+                let mcp = if req.with_mcp { write_mcp_config(&req.stream_id) } else { None };
+                (claude_cmd(&req, &mcp, &extra_dirs), parse_claude_line, mcp)
+            }
+            "opencode" => (opencode_cmd(&req), parse_opencode_line, None),
+            "codex" => (codex_cmd(&req), parse_codex_line, None),
+            "gemini" | "qwen" => (gemini_cmd(&req), parse_gemini_line, None),
+            "cursor" => (cursor_cmd(&req), parse_claude_line, None),
+            _ => return Err(format!("暂不支持在 Xin 里对话：{}", req.agent.name)),
+        };
+    run_stream(cmd, &req, emit, parse, cleanup)
+}
+
+pub fn cancel(stream_id: &str) {
+    let proc = streams()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(stream_id).cloned());
+    let Some(proc) = proc else { return };
+    let pid = {
+        let mut p = match proc.lock() {
+            Ok(p) => p,
+            Err(_) => return,
+        };
+        p.canceled = true;
+        p.child.id()
+    };
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+    }
+}
+
+/// App exit: don't leave headless agent children behind.
+pub fn cancel_all() {
+    let ids: Vec<String> = streams()
+        .lock()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    for id in ids {
+        cancel(&id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opencode_wire_parses_text_tool_and_session() {
+        let mut st = ParseState::default();
+        let started = r#"{"type":"step_start","sessionID":"ses_1","part":{"type":"step-start"}}"#;
+        assert!(parse_opencode_line(started, &mut st).is_empty());
+        assert_eq!(st.session, "ses_1");
+        let tool = r#"{"type":"tool_use","sessionID":"ses_1","part":{"type":"tool","tool":"read","state":{"title":"README.md","input":{"filePath":"README.md"}}}}"#;
+        let ev = parse_opencode_line(tool, &mut st);
+        assert_eq!(ev[0].kind, "tool");
+        assert_eq!(ev[0].name, "read");
+        assert!(ev[0].detail.contains("README"));
+        let text = r#"{"type":"text","sessionID":"ses_1","part":{"type":"text","text":"可以"}}"#;
+        let ev = parse_opencode_line(text, &mut st);
+        assert_eq!(ev[0].kind, "delta");
+        assert_eq!(ev[0].text, "可以");
+        assert_eq!(st.text, "可以");
+        let finish = r#"{"type":"step_finish","sessionID":"ses_1","part":{"type":"step-finish","cost":0.01,"tokens":{"input":1,"output":2}}}"#;
+        parse_opencode_line(finish, &mut st);
+        assert!((st.cost - 0.01).abs() < 0.0001);
+    }
+
+    #[test]
+    fn codex_wire_parses_agent_and_turn() {
+        let mut st = ParseState::default();
+        let start = r#"{"type":"thread.started","thread_id":"th_1"}"#;
+        let ev = parse_codex_line(start, &mut st);
+        assert_eq!(ev[0].kind, "started");
+        assert_eq!(st.session, "th_1");
+        let msg = r#"{"type":"item.completed","item":{"type":"agent_message","text":"你好"}}"#;
+        let ev = parse_codex_line(msg, &mut st);
+        assert_eq!(ev[0].kind, "delta");
+        assert_eq!(st.text, "你好");
+        let done = r#"{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":4}}"#;
+        let ev = parse_codex_line(done, &mut st);
+        assert_eq!(ev[0].kind, "done");
+        assert!(st.done);
+    }
+
+    #[test]
+    fn gemini_wire_parses_message_and_result() {
+        let mut st = ParseState::default();
+        let init = r#"{"type":"init","session_id":"g_1"}"#;
+        let ev = parse_gemini_line(init, &mut st);
+        assert_eq!(ev[0].kind, "started");
+        assert_eq!(st.session, "g_1");
+        let msg = r#"{"type":"message","role":"assistant","content":"好的"}"#;
+        let ev = parse_gemini_line(msg, &mut st);
+        assert_eq!(ev[0].kind, "delta");
+        assert_eq!(st.text, "好的");
+        let done = r#"{"type":"result","stats":{"tokens":5}}"#;
+        let ev = parse_gemini_line(done, &mut st);
+        assert_eq!(ev[0].kind, "done");
+        assert!(st.done);
+    }
+
+    #[test]
+    fn supported_and_experimental_matrix() {
+        assert!(chat_supported("claude"));
+        assert!(chat_supported("opencode"));
+        assert!(chat_supported("codex"));
+        assert!(!chat_supported("aider"));
+        assert!(!is_experimental("claude"));
+        assert!(!is_experimental("opencode"));
+        assert!(is_experimental("gemini"));
+    }
+
+    #[test]
+    fn context_pack_prefixes_open_paths_and_adds_dirs() {
+        let root = std::env::temp_dir().join(format!("xin-ctx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("dir")).unwrap();
+        std::fs::write(root.join("a.txt"), "a").unwrap();
+        let file = root.join("a.txt").to_string_lossy().to_string();
+        let dir = root.join("dir").to_string_lossy().to_string();
+        let mut req = TurnReq {
+            stream_id: "t".into(),
+            agent: AgentInfo {
+                id: "a".into(),
+                name: "Fake".into(),
+                kind: "claude".into(),
+                path: "fake".into(),
+                version: "1".into(),
+                chat: true,
+                experimental: false,
+                source: "auto".into(),
+                last_seen: 0,
+            },
+            prompt: "hi".into(),
+            cwd: root.to_string_lossy().to_string(),
+            resume: None,
+            permission: "full".into(),
+            model: None,
+            with_mcp: false,
+            context: vec![file.clone(), dir.clone()],
+        };
+        let dirs = context_pack(&mut req);
+        assert!(req.prompt.contains("[用户当前在 Xin 里打开的内容]"), "{}", req.prompt);
+        assert!(req.prompt.contains(&file));
+        assert!(req.prompt.contains(&dir));
+        assert!(req.prompt.ends_with("hi"));
+        assert!(dirs.iter().any(|d| d.to_string_lossy() == root.to_string_lossy()));
+        assert!(dirs.iter().any(|d| d.to_string_lossy() == dir));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn refreshes_old_agent_flags() {
+        let mut items = vec![AgentInfo {
+            id: "o".into(),
+            name: "OpenCode".into(),
+            kind: "opencode".into(),
+            path: "opencode".into(),
+            version: "1".into(),
+            chat: false,
+            experimental: true,
+            source: "auto".into(),
+            last_seen: 0,
+        }];
+        refresh_flags(&mut items);
+        assert!(items[0].chat);
+        assert!(!items[0].experimental);
+    }
+
+    #[test]
+    fn known_model_aliases() {
+        let a = AgentInfo {
+            id: "x".into(),
+            name: "Claude Code".into(),
+            kind: "claude".into(),
+            path: "claude".into(),
+            version: "1".into(),
+            chat: true,
+            experimental: false,
+            source: "auto".into(),
+            last_seen: 0,
+        };
+        let m = models_for(&a).unwrap();
+        assert!(m.iter().any(|x| x == "sonnet"));
+    }
+}
+

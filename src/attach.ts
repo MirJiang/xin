@@ -5,7 +5,7 @@ export const BRIDGE_BASE = "http://127.0.0.1:8788";
 export const inTauriEnv = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 /**
- * 把工作区相对路径（附件/封面）变成 webview 能加载的 URL。
+ * 把工作区相对路径（附件）变成 webview 能加载的 URL。
  *
  * 统一走内核的 loopback 只读服务（`/attach/<rel>?t=<token>`，支持 Range）；
  * 它和外部文件预览是同一条通道：随机端口 + 每次启动随机 token + 拒绝 `..`。

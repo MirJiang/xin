@@ -1,10 +1,11 @@
 //! Tauri commands (frontend <-> Rust), spec §6 MVP set.
-use xin_core::ai::{self, Msg};
-use xin_core::core::{AiProvider, AiSettings, Config, Core, FolderRow, PageRow};
+use xin_core::analysis;
+use xin_core::core::{Config, Core, FolderRow, PageRow};
+use xin_core::local_agent;
 use xin_core::search::Hit;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::{Emitter, State};
 
 type Ctx<'a> = State<'a, Mutex<Core>>;
@@ -96,31 +97,6 @@ pub fn page_set_favorite(ctx: Ctx, id: i64, favorite: bool) -> Result<xin_core::
 }
 
 #[tauri::command]
-pub fn page_set_cover(ctx: Ctx, id: i64, cover: Option<String>) -> Result<xin_core::core::PageRow, String> {
-    lock(&ctx)?.page_set_cover(id, cover.as_deref())
-}
-
-#[tauri::command]
-pub fn comments_list(ctx: Ctx, page_id: i64) -> Result<Vec<Value>, String> {
-    lock(&ctx)?.comments_list(page_id)
-}
-
-#[tauri::command]
-pub fn comment_add(ctx: Ctx, page_id: i64, content: String) -> Result<Value, String> {
-    lock(&ctx)?.comment_add(page_id, &content)
-}
-
-#[tauri::command]
-pub fn comment_resolve(ctx: Ctx, id: i64, resolved: bool) -> Result<(), String> {
-    lock(&ctx)?.comment_resolve(id, resolved)
-}
-
-#[tauri::command]
-pub fn comment_delete(ctx: Ctx, id: i64) -> Result<(), String> {
-    lock(&ctx)?.comment_delete(id)
-}
-
-#[tauri::command]
 pub fn db_set_favorite(ctx: Ctx, id: i64, favorite: bool) -> Result<(), String> {
     lock(&ctx)?.db_set_favorite(id, favorite)
 }
@@ -130,37 +106,7 @@ pub fn favorites_list(ctx: Ctx) -> Result<Vec<xin_core::core::NodeRef>, String> 
     lock(&ctx)?.favorites()
 }
 
-// ---------- sync (P3) ----------
-
-#[tauri::command]
-pub fn sync_status(ctx: Ctx) -> Result<xin_core::sync::SyncStatus, String> {
-    lock(&ctx)?.sync_status()
-}
-
-#[tauri::command]
-pub fn sync_init(ctx: Ctx) -> Result<xin_core::sync::SyncStatus, String> {
-    lock(&ctx)?.sync_init()
-}
-
-#[tauri::command]
-pub fn sync_set_remote(ctx: Ctx, url: String) -> Result<xin_core::sync::SyncStatus, String> {
-    lock(&ctx)?.sync_set_remote(&url)
-}
-
-#[tauri::command]
-pub fn sync_commit(ctx: Ctx, message: String) -> Result<xin_core::sync::SyncStatus, String> {
-    lock(&ctx)?.sync_commit(&message)
-}
-
-#[tauri::command]
-pub fn sync_pull(ctx: Ctx) -> Result<xin_core::sync::SyncStatus, String> {
-    lock(&ctx)?.sync_pull()
-}
-
-#[tauri::command]
-pub fn sync_push(ctx: Ctx) -> Result<xin_core::sync::SyncStatus, String> {
-    lock(&ctx)?.sync_push()
-}
+// ---------- database views ----------
 
 #[tauri::command]
 pub fn view_create(ctx: Ctx, db_id: i64, name: String, ty: String) -> Result<xin_core::db::View, String> {
@@ -191,36 +137,305 @@ pub fn due_tasks(ctx: Ctx) -> Result<Vec<Value>, String> {
     lock(&ctx)?.due_tasks()
 }
 
-// ---------- AI chat history ----------
+// ---------- local agents (discovery + chat) ----------
 
 #[tauri::command]
-pub fn chat_session_open(ctx: Ctx, page_id: Option<i64>) -> Result<Value, String> {
-    lock(&ctx)?.chat_session_open(page_id)
+pub fn agent_discover(ctx: Ctx) -> Result<Value, String> {
+    let mut c = lock(&ctx)?;
+    let items = local_agent::discover(&c.cfg.agents.items);
+    c.cfg.agents.items = items;
+    if c.cfg.agents.default.is_empty() {
+        if let Some(a) = c.cfg.agents.items.iter().find(|a| a.chat) {
+            c.cfg.agents.default = a.id.clone();
+        }
+    }
+    c.save_config()?;
+    Ok(json!(c.cfg.agents))
 }
 
 #[tauri::command]
-pub fn chat_append(ctx: Ctx, session_id: i64, role: String, content: String) -> Result<(), String> {
-    lock(&ctx)?.chat_append(session_id, &role, &content)
+pub fn agent_add(ctx: Ctx, path: String) -> Result<Value, String> {
+    let info = local_agent::probe(&path)?;
+    let mut c = lock(&ctx)?;
+    c.cfg.agents.items.retain(|a| !a.path.eq_ignore_ascii_case(&info.path));
+    c.cfg.agents.items.push(info.clone());
+    if c.cfg.agents.default.is_empty() && info.chat {
+        c.cfg.agents.default = info.id.clone();
+    }
+    c.save_config()?;
+    Ok(json!(c.cfg.agents))
 }
 
 #[tauri::command]
-pub fn chat_session_get(ctx: Ctx, id: i64) -> Result<Value, String> {
-    lock(&ctx)?.chat_session_get(id)
+pub fn agent_remove(ctx: Ctx, id: String) -> Result<Value, String> {
+    let mut c = lock(&ctx)?;
+    c.cfg.agents.items.retain(|a| a.id != id);
+    if c.cfg.agents.default == id {
+        c.cfg.agents.default = c
+            .cfg
+            .agents
+            .items
+            .iter()
+            .find(|a| a.chat)
+            .map(|a| a.id.clone())
+            .unwrap_or_default();
+    }
+    c.save_config()?;
+    Ok(json!(c.cfg.agents))
 }
 
 #[tauri::command]
-pub fn chat_sessions(ctx: Ctx) -> Result<Vec<Value>, String> {
-    lock(&ctx)?.chat_sessions()
+pub fn agent_set_default(ctx: Ctx, id: String) -> Result<Value, String> {
+    let mut c = lock(&ctx)?;
+    if !c.cfg.agents.items.iter().any(|a| a.id == id) {
+        return Err(format!("agent {id} 不存在"));
+    }
+    c.cfg.agents.default = id;
+    c.save_config()?;
+    Ok(json!(c.cfg.agents))
 }
 
 #[tauri::command]
-pub fn chat_new_session(ctx: Ctx, page_id: Option<i64>) -> Result<i64, String> {
-    lock(&ctx)?.chat_new_session(page_id)
+pub fn agent_models(ctx: Ctx, id: String) -> Result<Vec<String>, String> {
+    let a = {
+        let c = lock(&ctx)?;
+        c.cfg
+            .agents
+            .items
+            .iter()
+            .find(|a| a.id == id)
+            .cloned()
+            .ok_or_else(|| format!("agent {id} 不存在"))?
+    };
+    local_agent::models_for(&a)
 }
 
 #[tauri::command]
-pub fn chat_clear(ctx: Ctx, session_id: i64) -> Result<(), String> {
-    lock(&ctx)?.chat_clear(session_id)
+pub fn agent_chat(
+    app: tauri::AppHandle,
+    ctx: Ctx<'_>,
+    stream_id: String,
+    agent_id: String,
+    prompt: String,
+    cwd: String,
+    resume: Option<String>,
+    permission: String,
+    model: Option<String>,
+    with_mcp: Option<bool>,
+    context: Option<Vec<String>>,
+) -> Result<(), String> {
+    let (agent, cwd) = {
+        let c = lock(&ctx)?;
+        let agent = c
+            .cfg
+            .agents
+            .items
+            .iter()
+            .find(|a| a.id == agent_id)
+            .cloned()
+            .or_else(|| c.cfg.agents.items.iter().find(|a| a.chat).cloned())
+            .ok_or_else(|| "还没有可用的本地 agent，请先在设置里发现/添加".to_string())?;
+        let cwd = if cwd.trim().is_empty() {
+            c.cfg
+                .workspace
+                .clone()
+                .ok_or_else(|| "还没有打开工作区".to_string())?
+        } else {
+            cwd
+        };
+        (agent, cwd)
+    };
+    let app2 = app.clone();
+    let sid = stream_id.clone();
+    let emit: Arc<dyn Fn(local_agent::Event) + Send + Sync> = Arc::new(move |ev| {
+        let name = match ev.kind.as_str() {
+            "started" => "agent-started",
+            "delta" => "agent-delta",
+            "tool" => "agent-tool",
+            "done" => "agent-done",
+            _ => "agent-error",
+        };
+        let _ = app2.emit(
+            name,
+            json!({
+                "id": sid,
+                "sessionId": ev.session_id,
+                "delta": ev.text,
+                "text": ev.text,
+                "name": ev.name,
+                "detail": ev.detail,
+                "error": ev.error,
+                "cost": ev.cost,
+                "usage": ev.usage,
+            }),
+        );
+    });
+    local_agent::start_turn(
+        local_agent::TurnReq {
+            stream_id,
+            agent,
+            prompt,
+            cwd,
+            resume,
+            permission,
+            model,
+            with_mcp: with_mcp.unwrap_or(true),
+            context: context.unwrap_or_default(),
+        },
+        emit,
+    )
+}
+
+#[tauri::command]
+pub fn agent_cancel(stream_id: String) -> Result<(), String> {
+    local_agent::cancel(&stream_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn agent_session_open(
+    ctx: Ctx,
+    page_id: Option<i64>,
+    agent_id: String,
+    cwd: String,
+    permission: String,
+) -> Result<Value, String> {
+    lock(&ctx)?.agent_session_open(page_id, &agent_id, &cwd, &permission)
+}
+
+#[tauri::command]
+pub fn agent_session_get(ctx: Ctx, id: i64) -> Result<Value, String> {
+    lock(&ctx)?.agent_session_get(id)
+}
+
+#[tauri::command]
+pub fn agent_session_new(
+    ctx: Ctx,
+    page_id: Option<i64>,
+    agent_id: String,
+    cwd: String,
+    permission: String,
+    model: Option<String>,
+) -> Result<i64, String> {
+    lock(&ctx)?.agent_session_new(page_id, &agent_id, &cwd, &permission, model.as_deref())
+}
+
+#[tauri::command]
+pub fn agent_session_set_external(
+    ctx: Ctx,
+    id: i64,
+    external_id: String,
+    cwd: String,
+    permission: String,
+    model: Option<String>,
+) -> Result<(), String> {
+    lock(&ctx)?.agent_session_set_external(id, &external_id, &cwd, &permission, model.as_deref())
+}
+
+#[tauri::command]
+pub fn agent_append(
+    ctx: Ctx,
+    session_id: i64,
+    role: String,
+    content: String,
+    meta: Option<String>,
+) -> Result<(), String> {
+    lock(&ctx)?.agent_append(session_id, &role, &content, meta.as_deref())
+}
+
+#[tauri::command]
+pub fn agent_sessions(ctx: Ctx, agent_id: Option<String>) -> Result<Vec<Value>, String> {
+    lock(&ctx)?.agent_sessions(agent_id.as_deref())
+}
+
+#[tauri::command]
+pub fn agent_clear(ctx: Ctx, session_id: i64) -> Result<(), String> {
+    lock(&ctx)?.agent_clear(session_id)
+}
+
+// ---------- projects + project analysis ----------
+
+fn unique_root_folder(c: &Core, name: &str) -> String {
+    let base = name.trim();
+    let base = if base.is_empty() { "项目" } else { base };
+    let folders = c.folder_list().unwrap_or_default();
+    let names: std::collections::HashSet<&str> = folders
+        .iter()
+        .filter(|f| f.parent_id.is_none())
+        .map(|f| f.name.as_str())
+        .collect();
+    if !names.contains(base) {
+        return base.to_string();
+    }
+    for n in 2..1000 {
+        let cand = format!("{base} {n}");
+        if !names.contains(cand.as_str()) {
+            return cand;
+        }
+    }
+    format!("{base} 2")
+}
+
+#[tauri::command]
+pub fn project_list(ctx: Ctx) -> Result<Vec<Value>, String> {
+    let c = lock(&ctx)?;
+    analysis::list_projects(&c)
+}
+
+#[tauri::command]
+pub fn project_add(
+    ctx: Ctx,
+    name: String,
+    roots: Vec<String>,
+    excludes: String,
+    brief: String,
+) -> Result<Value, String> {
+    let c = lock(&ctx)?;
+    let folder_name = unique_root_folder(&c, &name);
+    let folder = c.folder_create(None, &folder_name)?;
+    analysis::create_project(&c, &name, &roots, &excludes, &brief, folder.id)
+}
+
+#[tauri::command]
+pub fn project_update(
+    ctx: Ctx,
+    id: i64,
+    name: String,
+    excludes: String,
+    brief: String,
+) -> Result<Value, String> {
+    let c = lock(&ctx)?;
+    analysis::update_project(&c, id, &name, &brief, &excludes)
+}
+
+#[tauri::command]
+pub fn project_remove(ctx: Ctx, id: i64) -> Result<(), String> {
+    let c = lock(&ctx)?;
+    analysis::remove_project(&c, id)
+}
+
+#[tauri::command]
+pub fn analysis_latest_run(ctx: Ctx, project_id: i64) -> Result<Option<Value>, String> {
+    let c = lock(&ctx)?;
+    analysis::latest_run(&c, project_id)
+}
+
+#[tauri::command]
+pub fn analysis_get_run(ctx: Ctx, run_id: i64) -> Result<Value, String> {
+    let c = lock(&ctx)?;
+    analysis::get_run(&c, run_id)
+}
+
+#[tauri::command]
+pub fn analysis_confirm_modules(ctx: Ctx, run_id: i64, modules: Value) -> Result<Value, String> {
+    let c = lock(&ctx)?;
+    analysis::confirm_modules(&c, run_id, &modules)
+}
+
+#[tauri::command]
+pub fn analysis_project_docs(ctx: Ctx, project_id: i64) -> Result<Vec<Value>, String> {
+    let c = lock(&ctx)?;
+    analysis::project_docs(&c, project_id)
 }
 
 #[tauri::command]
@@ -508,107 +723,6 @@ pub async fn update_install(app: tauri::AppHandle, version: Option<String>) -> R
     Ok(json!({ "started": true, "version": staged.version }))
 }
 
-#[tauri::command]
-pub fn ai_settings_get(ctx: Ctx) -> Result<AiSettings, String> {
-    Ok(lock(&ctx)?.cfg.ai.clone())
-}
-
-#[tauri::command]
-pub fn ai_settings_set(ctx: Ctx, ai: AiSettings) -> Result<(), String> {
-    let mut c = lock(&ctx)?;
-    let mut ai = ai;
-    // 前端传来的列表可能为空（删到最后一条）→ 兜底成默认 provider，避免下次启动没有可用服务
-    ai.normalize();
-    c.cfg.ai = ai;
-    c.save_config()
-}
-
-/// 选出这次请求要用的 provider；`model` 非空时临时覆盖（AI 面板里可以随手换模型）。
-fn resolve_provider(
-    core: &Core,
-    provider_id: Option<&str>,
-    model: Option<&str>,
-) -> Result<AiProvider, String> {
-    let mut p = core.cfg.ai.resolve(provider_id)?;
-    if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
-        p.model = m.to_string();
-    }
-    Ok(p)
-}
-
-#[tauri::command]
-pub async fn ai_chat(
-    app: tauri::AppHandle,
-    ctx: Ctx<'_>,
-    stream_id: String,
-    provider_id: Option<String>,
-    model: Option<String>,
-    messages: Vec<Msg>,
-) -> Result<String, String> {
-    let provider = {
-        let c = lock(&ctx)?;
-        resolve_provider(&c, provider_id.as_deref(), model.as_deref())?
-    };
-    let app2 = app.clone();
-    let sid = stream_id.clone();
-    // keep the context small: the newest turns matter for continuity
-    let trimmed: Vec<Msg> = {
-        let mut m = messages;
-        let keep = 12;
-        if m.len() > keep {
-            m.split_off(m.len() - keep)
-        } else {
-            m
-        }
-    };
-    let text = ai::chat_stream(&provider, &stream_id, &trimmed, move |delta| {
-        let _ = app2.emit("ai-delta", json!({ "id": sid, "delta": delta }));
-    })
-    .await?;
-    let _ = app.emit("ai-done", json!({ "id": stream_id, "text": text }));
-    Ok(text)
-}
-
-#[tauri::command]
-pub fn ai_cancel(stream_id: String) -> Result<(), String> {
-    ai::cancel(&stream_id);
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn ai_models(ctx: Ctx<'_>, provider_id: Option<String>) -> Result<Vec<String>, String> {
-    let provider = {
-        let c = lock(&ctx)?;
-        c.cfg.ai.resolve(provider_id.as_deref())?
-    };
-    ai::list_models(&provider).await
-}
-
-/// 用「还没保存」的表单配置试拉模型列表，方便先验证 key / 地址是否可用。
-#[tauri::command]
-pub async fn ai_models_probe(provider: AiProvider) -> Result<Vec<String>, String> {
-    ai::list_models(&provider).await
-}
-
-#[tauri::command]
-pub async fn ai_task(
-    ctx: Ctx<'_>,
-    task: String,
-    page_id: i64,
-    provider_id: Option<String>,
-    model: Option<String>,
-) -> Result<String, String> {
-    let (provider, md_text) = {
-        let c = lock(&ctx)?;
-        let (_row, _blocks, md_text) = c.page_load(page_id)?;
-        (
-            resolve_provider(&c, provider_id.as_deref(), model.as_deref())?,
-            md_text,
-        )
-    };
-    ai::chat_once(&provider, &ai::task_messages(&task, &md_text)).await
-}
-
 // ---------- 外部文件（原地打开 / 编辑 / 记住） ----------
 
 #[tauri::command]
@@ -818,11 +932,14 @@ pub fn all() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         folder_list, folder_create, folder_rename, folder_move, folder_delete,
         page_list, page_create, page_rename, page_move, page_delete,
         page_load, page_save, page_export_md, page_rev,
-        page_set_icon, page_set_favorite, page_set_cover, db_set_favorite,
-        favorites_list, comments_list, comment_add, comment_resolve, comment_delete,
-        sync_status, sync_init, sync_set_remote, sync_commit, sync_pull, sync_push,
+        page_set_icon, page_set_favorite, db_set_favorite,
+        favorites_list,
         view_create, view_delete,
-        chat_session_open, chat_session_get, chat_append, chat_sessions, chat_new_session, chat_clear,
+        agent_discover, agent_add, agent_remove, agent_set_default, agent_chat, agent_cancel,
+        agent_models,        agent_session_open, agent_session_get, agent_session_new, agent_session_set_external,
+        agent_append, agent_sessions, agent_clear,
+        project_list, project_add, project_update, project_remove,
+        analysis_latest_run, analysis_get_run, analysis_confirm_modules, analysis_project_docs,
         due_tasks,
         attach_save, attach_path,
         ext_adopt, ext_list, ext_meta, ext_read, ext_write, ext_forget, ext_pin,
@@ -836,7 +953,6 @@ pub fn all() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         field_create, field_update, field_delete, field_move, field_convert, view_update,
         row_list, row_create, row_update, row_patch, row_move, row_delete, rows_reorder,
         rows_delete, rows_patch,
-        settings_get, settings_set, app_paths, mcp_status, update_check, update_download, update_last_result, update_mark_healthy, update_install, ai_settings_get, ai_settings_set,
-        ai_chat, ai_cancel, ai_models, ai_models_probe, ai_task
+        settings_get, settings_set, app_paths, mcp_status, update_check, update_download, update_last_result, update_mark_healthy, update_install
     ]
 }

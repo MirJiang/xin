@@ -40,7 +40,7 @@ fn granted_path(id: i64) -> Option<PathBuf> {
     grants().lock().ok()?.get(&id).cloned()
 }
 
-/// 当前工作区根目录（附件/封面走 `/attach/<相对路径>`）。
+/// 当前工作区根目录（附件走 `/attach/<相对路径>`）。
 /// 由 `Core::open_workspace` 写入，所以换工作区后自动跟着变。
 fn workspace_cell() -> &'static Mutex<Option<PathBuf>> {
     static W: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
@@ -285,7 +285,7 @@ fn handle(mut sock: TcpStream) -> std::io::Result<()> {
     let file = match id.and_then(granted_path) {
         Some(p) => p,
         None => {
-            // 附件/封面：工作区相对路径（旧实现走 convertFileSrc，桌面端没配 assetProtocol 是坏的，
+            // 附件：工作区相对路径（旧实现走 convertFileSrc，桌面端没配 assetProtocol 是坏的，
             // 这里统一改成同一条 loopback 通道）
             if let Some(rel) = path.strip_prefix("/attach/") {
                 match resolve_workspace_rel(&url_decode(rel)) {

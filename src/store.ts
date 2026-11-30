@@ -20,18 +20,20 @@ export type View = "editor" | "settings";
  * 打开的文档（一个页签），多个页面/数据库/外部文件可以同时开着。
  * `ext` 是"接进来的外部文件"（`ext_file` 表里的一条），文件仍在原路径。
  */
-export type Tab = { kind: "page" | "db" | "ext"; id: number };
+export type Tab = { kind: "page" | "db" | "ext" | "ai"; id: number };
 
 export const tabKey = (t: Tab) => t.kind + ":" + t.id;
 
-/** 页面/数据库/外部文件被移走后，对应页签要一起收起 */
+/** 页面/数据库/外部文件被移走后，对应页签要一起收起；AI 页签始终保留 */
 export const keepTabs = (tabs: Tab[], pages: Page[], dbs: Database[], extFiles: ExtFile[] = []) =>
   tabs.filter((t) =>
-    t.kind === "page"
-      ? pages.some((p) => p.id === t.id)
-      : t.kind === "db"
-        ? dbs.some((d) => d.id === t.id)
-        : extFiles.some((f) => f.id === t.id),
+    t.kind === "ai"
+      ? true
+      : t.kind === "page"
+        ? pages.some((p) => p.id === t.id)
+        : t.kind === "db"
+          ? dbs.some((d) => d.id === t.id)
+          : extFiles.some((f) => f.id === t.id),
   );
 
 interface AppState {
@@ -55,6 +57,9 @@ interface AppState {
   /** 外部文件是否有未保存的修改（页签上打点） */
   extDirty: Record<number, boolean>;
   setExtDirty: (id: number, dirty: boolean) => void;
+  /** 页面是否有未保存的修改（自动保存前的 800ms / 冲突时） */
+  dirtyTabs: Record<string, boolean>;
+  setDirty: (key: string, dirty: boolean) => void;
   /** 本地资源服务地址（图片/视频/PDF 预览）；bridge 模式同样可用 */
   assets: AssetsInfo | null;
   /** 打开中的文档页签，顺序即显示顺序 */
@@ -69,15 +74,12 @@ interface AppState {
   settingsSec: string | null;
   /** 搜索弹窗是否打开（Ctrl+P / Ctrl+F / 菜单里的搜索） */
   searchOpen: boolean;
-  aiOpen: boolean;
   chat: Msg[];
   streaming: boolean;
   config: Config | null;
   saveState: "idle" | "saving" | "saved";
-  lastTask: string | null;
   /** Opened from search: scroll to / flash this term once the page is rendered. */
   highlight: { pageId: number; term: string } | null;
-  insertMd: ((md: string, mode: "append" | "replace") => void) | null;
   set: (p: Partial<AppState>) => void;
   toggle: (id: number) => void;
 }
@@ -98,6 +100,14 @@ export const useApp = create<AppState>((set) => ({
   vaultOpen: {},
   extDirty: {},
   setExtDirty: (id, dirty) => set((s) => ({ extDirty: { ...s.extDirty, [id]: dirty } })),
+  dirtyTabs: {},
+  setDirty: (key, dirty) =>
+    set((s) => {
+      const next = { ...s.dirtyTabs };
+      if (dirty) next[key] = true;
+      else delete next[key];
+      return { dirtyTabs: next };
+    }),
   assets: null,
   tabs: [],
   sel: null,
@@ -108,23 +118,40 @@ export const useApp = create<AppState>((set) => ({
   view: "editor",
   settingsSec: null,
   searchOpen: false,
-  aiOpen: false,
   chat: [],
   streaming: false,
   config: null,
   saveState: "idle",
-  lastTask: null,
   highlight: null,
-  insertMd: null,
   set: (p) => set(p),
   toggle: (id) =>
     set((s) => ({ expanded: { ...s.expanded, [id]: !s.expanded[id] } })),
 }));
 
+/** 页面改名后立刻同步侧栏、收藏与页签标题（不用等下一轮轮询）。 */
+export const replacePage = (page: Page) => {
+  useApp.setState((s) => ({
+    pages: s.pages.map((p) => (p.id === page.id ? page : p)),
+    favorites: s.favorites.map((f) =>
+      f.kind === "page" && f.id === page.id ? { ...f, title: page.title } : f,
+    ),
+  }));
+};
+
 /**
  * 打开一个已接入的外部文件（补页签 + 切选中）。
  * 侧栏、页签条、拖入都走这里，保证状态一致。
  */
+/**
+ * 打开 AI 页签（单例）：已有就只切过去，没有就追加到页签末尾。
+ * AI 是工作区级会话，不绑定当前页面，所以清空 sel/selDb/selExt。
+ */
+export const openAiTab = () => {
+  const s = useApp.getState();
+  const tabs = s.tabs.some((t) => t.kind === "ai") ? s.tabs : [...s.tabs, { kind: "ai" as const, id: 0 }];
+  useApp.setState({ view: "editor", sel: null, selDb: null, selExt: null, tabs });
+};
+
 export const openExtTab = (id: number) => {
   const s = useApp.getState();
   const exists = s.tabs.some((t) => t.kind === "ext" && t.id === id);

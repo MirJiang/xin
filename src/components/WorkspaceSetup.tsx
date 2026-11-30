@@ -27,14 +27,7 @@ export default function WorkspaceSetup({ onDone }: { onDone: () => Promise<void>
     setBusy("pick");
     setErr(null);
     try {
-      // 优先用系统文件夹对话框；拿不到（无对话框环境）就退回手输
-      let dir: string | null = null;
-      try {
-        dir = await api.vaultPick();
-      } catch {
-        const { promptDialog } = await import("../confirm");
-        dir = await promptDialog("粘贴工作区文件夹的完整路径", wsDefault);
-      }
+      const dir = await api.vaultPick();
       if (!dir) {
         setBusy(null);
         return;

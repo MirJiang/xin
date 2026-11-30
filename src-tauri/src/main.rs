@@ -55,10 +55,16 @@ fn main() {
     // by the next agent reconnect even if the user never opens Settings → MCP.
     let _ = xin_core::mcp_host::stage_mcp();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .manage(Mutex::new(core::Core::load()))
         .invoke_handler(commands::all())
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+    app.run(|_app, event| {
+        if let tauri::RunEvent::Exit = event {
+            // 退出时杀掉还在跑的本地 agent 子进程，别留孤儿
+            xin_core::local_agent::cancel_all();
+        }
+    });
 }

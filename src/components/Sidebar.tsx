@@ -23,13 +23,14 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type { Database, ExtFile, Folder as F, Page } from "../api";
-import { addVaultByPath, keepTabs, useApp } from "../store";
+import { addVaultByPath, keepTabs, replacePage, useApp } from "../store";
+import { createUntitledPage, forgetAutoNamed } from "../newPage";
 import VaultTree from "./VaultTree";
 import Dropdown from "./Dropdown";
 import { ctxSep, openContextMenu, type CtxEntry } from "../contextmenu";
 import { copyText as copyString } from "../clipboard";
 
-type Draft = { kind: "folder" | "page" | "db"; parent: number | null } | null;
+type Draft = { kind: "folder" | "db"; parent: number | null } | null;
 
 /**
  * AppFlowy sidebar structure (verified against appflowy_flutter
@@ -81,6 +82,8 @@ export default function Sidebar({
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [dropTarget, setDropTarget] = useState<number | "root" | null>(null);
   const [bulkMenu, setBulkMenu] = useState(false);
+  /** 防止连点「新建页面」建出好几个空页 */
+  const creating = useRef(false);
 
 
 
@@ -104,9 +107,23 @@ export default function Sidebar({
     set(patch);
   };
 
-  const startNewPage = (folderId: number | null) => {
-    setDraft({ kind: "page", parent: folderId });
-    setDraftName("");
+  /** 新建页面：不问名字，直接建一个默认标题的页面并打开内容页。 */
+  const startNewPage = async (folderId: number | null) => {
+    if (creating.current) return;
+    creating.current = true;
+    try {
+      if (folderId != null) {
+        const cur = useApp.getState();
+        set({ expanded: { ...cur.expanded, [folderId]: true } });
+      }
+      const p = await createUntitledPage(folderId);
+      await refresh();
+      onOpen(p.id);
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      creating.current = false;
+    }
   };
 
   // databases nest like pages: inside a folder when `folderId` is given (null = workspace root)
@@ -121,21 +138,16 @@ export default function Sidebar({
       return;
     }
     try {
-      let openPage: number | null = null;
       let openDbId: number | null = null;
       if (draft.kind === "folder") await api.folderCreate(draft.parent, draftName.trim());
-      else if (draft.kind === "db") {
+      else {
         const d = await api.dbCreate(draftName.trim(), draft.parent);
         openDbId = d.id;
-      } else {
-        const p = await api.pageCreate(draft.parent, draftName.trim());
-        openPage = p.id;
       }
       setDraft(null);
       setDraftName("");
-      // refresh first: opening a db/page reads it back from the store
+      // refresh first: opening a db reads it back from the store
       await refresh();
-      if (openPage != null) onOpen(openPage);
       if (openDbId != null) onOpenDb(openDbId);
     } catch (e) {
       // never fail silently: keep the draft open and show why
@@ -149,10 +161,20 @@ export default function Sidebar({
       setRenaming(null);
       return;
     }
-    if (renaming.kind === "folder") await api.folderRename(renaming.id, renameName.trim());
-    else await api.pageRename(renaming.id, renameName.trim());
-    setRenaming(null);
-    refresh();
+    try {
+      if (renaming.kind === "folder") await api.folderRename(renaming.id, renameName.trim());
+      else {
+        // 用户自己起名了：内容页不要再按第一行覆盖
+        forgetAutoNamed(renaming.id);
+        const p = await api.pageRename(renaming.id, renameName.trim());
+        replacePage(p);
+      }
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setRenaming(null);
+      refresh();
+    }
   };
 
   const del = async (kind: "folder" | "page", id: number, name: string) => {
@@ -527,9 +549,7 @@ export default function Sidebar({
         <input
           className="inline-input"
           autoFocus
-          placeholder={
-            draft.kind === "folder" ? "文件夹名…" : draft.kind === "db" ? "数据库名称…" : "页面标题…"
-          }
+          placeholder={draft.kind === "folder" ? "文件夹名…" : "数据库名称…"}
           value={draftName}
           onChange={(e) => setDraftName(e.target.value)}
           onBlur={commitDraft}
@@ -864,15 +884,9 @@ export default function Sidebar({
               title="接入文件夹…"
               aria-label="接入文件夹"
               onClick={async () => {
-                let path = "";
                 try {
-                  path = (await api.vaultPick()) ?? "";
-                } catch {
-                  const typed = await promptDialog("粘贴文件夹的完整路径（也可以把文件拖进来）", "");
-                  path = (typed ?? "").trim();
-                }
-                if (!path) return;
-                try {
+                  const path = await api.vaultPick();
+                  if (!path) return;
                   await addVaultByPath(path);
                 } catch (e) {
                   setErr(String(e));

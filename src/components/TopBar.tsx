@@ -4,7 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ArrowUpCircle, Bot, Minus, Settings, Square, X } from "lucide-react";
 import { api } from "../api";
 import type { Page } from "../api";
-import { useApp } from "../store";
+import { useApp, openAiTab } from "../store";
 import { useUpdate } from "../update";
 import EmojiPicker from "./EmojiPicker";
 
@@ -22,7 +22,7 @@ export default function TopBar({
   onRefresh: () => void;
   children?: ReactNode;
 }) {
-  const { pages, sel, view, set, aiOpen } = useApp();
+  const { pages, sel, view, set, tabs } = useApp();
   const [picker, setPicker] = useState<{ x: number; y: number } | null>(null);
   const iconRef = useRef<HTMLButtonElement>(null);
 
@@ -35,6 +35,10 @@ export default function TopBar({
 
   // 设置是独立内容页：页面图标不出现
   const inSettings = view === "settings";
+  const aiActive =
+    view === "editor" &&
+    sel == null &&
+    tabs.some((t) => t.kind === "ai");
   const page: Page | undefined = useMemo(
     () => (!inSettings && sel != null ? pages.find((p) => p.id === sel) : undefined),
     [inSettings, pages, sel],
@@ -78,9 +82,9 @@ export default function TopBar({
         )}
 
         <button
-          className={"icon-btn" + (aiOpen ? " on" : "")}
+          className={"icon-btn" + (aiActive ? " on" : "")}
           title="AI 助手"
-          onClick={() => set({ aiOpen: !aiOpen })}
+          onClick={openAiTab}
         >
           <Bot size={16} />
         </button>

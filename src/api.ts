@@ -17,16 +17,8 @@ export interface Page {
   created: number;
   icon: string | null;
   favorite: boolean;
-  cover: string | null;
   /** 内容修订号：每次保存 +1，用于 MCP / GUI 的写冲突检测 */
   rev: number;
-}
-export interface PageComment {
-  id: number;
-  author: string;
-  content: string;
-  resolved: boolean;
-  created: number;
 }
 export interface NodeRef {
   kind: "page" | "database";
@@ -41,21 +33,6 @@ export interface Hit {
   title: string;
   snippet: string;
 }
-/** 一个模型服务配置（可以有多条，AI 面板里随时切换） */
-export interface AiProvider {
-  id: string;
-  name: string;
-  /** "openai" = OpenAI 兼容（含 DeepSeek）| "ollama" = 本地 Ollama */
-  kind: "openai" | "ollama" | string;
-  base_url: string;
-  api_key: string;
-  model: string;
-}
-export interface AiSettings {
-  providers: AiProvider[];
-  /** 默认使用的 provider id */
-  active: string;
-}
 export interface McpSettings {
   enabled: boolean;
   policy: "read" | "rw" | "all" | string;
@@ -63,10 +40,96 @@ export interface McpSettings {
 }
 export interface Config {
   workspace: string | null;
-  ai: AiSettings;
   mcp: McpSettings;
   /** 外部文件策略（老配置没有这一段，后端有默认值） */
   ext?: ExtSettings;
+  /** 本机 agent 发现/手动添加（老配置没有这一段，后端会给默认值） */
+  agents?: AgentSettings;
+}
+
+export interface AgentInfo {
+  id: string;
+  name: string;
+  kind: string;
+  path: string;
+  version: string;
+  /** 是否支持在 Xin 里对话 */
+  chat: boolean;
+  /** 适配器还没在真机验证过（Codex/Gemini/Cursor/Qwen） */
+  experimental?: boolean;
+  source: "auto" | "manual" | string;
+  last_seen: number;
+}
+
+export interface AgentSettings {
+  default: string;
+  items: AgentInfo[];
+}
+
+export interface AgentMessage {
+  role: string;
+  content: string;
+  meta?: string | null;
+  created?: number;
+}
+
+export interface AgentSession {
+  id: number;
+  page_id: number | null;
+  agent_id: string;
+  title: string;
+  external_id: string | null;
+  cwd: string | null;
+  permission: string | null;
+  model: string | null;
+  messages: AgentMessage[];
+}
+
+export interface Project {
+  id: number;
+  name: string;
+  brief: string | null;
+  folder_id: number | null;
+  folder_name: string | null;
+  excludes: string;
+  roots: string[];
+  created: number;
+  mtime: number;
+  last_run_id: number | null;
+}
+
+export interface AnalysisModule {
+  id: number;
+  key: string;
+  name: string;
+  description: string | null;
+  paths: string[];
+  file_count: number;
+  confidence: string | null;
+  status: string;
+  analysis?: unknown;
+  warnings?: string[] | null;
+  updated: number;
+}
+
+export interface AnalysisDoc {
+  doc_key: string;
+  title: string;
+  page_id: number | null;
+  updated: number;
+}
+
+export interface AnalysisRun {
+  id: number;
+  project: Project;
+  stage: string;
+  status: string;
+  note: string | null;
+  created: number;
+  updated: number;
+  confirmed_at: number | null;
+  modules: AnalysisModule[];
+  docs: AnalysisDoc[];
 }
 export interface ExtSettings {
   allow_write: boolean;
@@ -126,9 +189,9 @@ export interface ExtWriteOut {
   backup: string | null;
 }
 
-/** 页签恢复用（kind: page | db | ext） */
+/** 页签恢复用（kind: page | db | ext | ai） */
 export interface OpenTab {
-  kind: "page" | "db" | "ext";
+  kind: "page" | "db" | "ext" | "ai";
   ref_id: number;
   ord: number;
   active: boolean;
@@ -263,18 +326,6 @@ export interface DbRow {
   mtime: number;
 }
 
-export interface SyncStatus {
-  initialized: boolean;
-  branch: string;
-  remote: string | null;
-  dirty: number;
-  ahead: number;
-  behind: number;
-  last_commit: string | null;
-  last_time: string | null;
-  error: string | null;
-}
-
 /** In Tauri use IPC; in a plain browser (web dev / CDP tests) use the --bridge HTTP server. */
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 const BRIDGE = "http://127.0.0.1:8788";
@@ -294,12 +345,15 @@ async function call<T>(name: string, args?: Record<string, unknown>): Promise<T>
 /** AI stream events: Tauri events or bridge SSE. Returns unsubscribe. */
 export function onAiEvent(handler: (event: string, payload: unknown) => void): () => void {
   if (inTauri) {
-    const p1 = listen("ai-delta", (e) => handler("ai-delta", e.payload));
-    const p2 = listen("ai-done", (e) => handler("ai-done", e.payload));
-    return () => {
-      p1.then((f) => f());
-      p2.then((f) => f());
-    };
+    const un = ["agent-started", "agent-delta", "agent-tool", "agent-done", "agent-error"].map(
+      (name) => {
+        const p = listen(name, (e) => handler(name, e.payload));
+        return () => {
+          p.then((off) => off()).catch(() => {});
+        };
+      },
+    );
+    return () => un.forEach((f) => f());
   }
   const es = new EventSource(`${BRIDGE}/events`);
   es.onmessage = (m) => {
@@ -432,17 +486,6 @@ export const api = {
       "update_last_result"
     ),
   updateMarkHealthy: () => call<boolean>("update_mark_healthy"),
-  aiSettingsGet: () => call<AiSettings>("ai_settings_get"),
-  aiSettingsSet: (ai: AiSettings) => call<void>("ai_settings_set", { ai }),
-  aiChat: (streamId: string, messages: Msg[], providerId?: string, model?: string) =>
-    call<string>("ai_chat", { streamId, messages, providerId, model }),
-  aiTask: (task: string, pageId: number, providerId?: string, model?: string) =>
-    call<string>("ai_task", { task, pageId, providerId, model }),
-  aiCancel: (streamId: string) => call<void>("ai_cancel", { streamId }),
-  aiModels: (providerId?: string) => call<string[]>("ai_models", { providerId }),
-  /** 用还没保存的表单配置试拉模型列表（顺带验证 key / 地址） */
-  aiModelsProbe: (provider: AiProvider) => call<string[]>("ai_models_probe", { provider }),
-
   // database domain (P2)
   dbList: () => call<Database[]>("db_list"),
   dbCreate: (name: string, folderId?: number | null) =>
@@ -480,13 +523,6 @@ export const api = {
   pageSetIcon: (id: number, icon: string | null) => call<Page>("page_set_icon", { id, icon }),
   pageSetFavorite: (id: number, favorite: boolean) =>
     call<Page>("page_set_favorite", { id, favorite }),
-  pageSetCover: (id: number, cover: string | null) => call<Page>("page_set_cover", { id, cover }),
-  commentsList: (pageId: number) => call<PageComment[]>("comments_list", { pageId }),
-  commentAdd: (pageId: number, content: string) =>
-    call<PageComment>("comment_add", { pageId, content }),
-  commentResolve: (id: number, resolved: boolean) =>
-    call<void>("comment_resolve", { id, resolved }),
-  commentDelete: (id: number) => call<void>("comment_delete", { id }),
   attachSave: (filename: string, data: string) =>
     call<string>("attach_save", { filename, data }),
   attachPath: (rel: string) => call<string>("attach_path", { rel }),
@@ -544,28 +580,79 @@ export const api = {
     call<void>("db_set_favorite", { id, favorite }),
   favoritesList: () => call<NodeRef[]>("favorites_list"),
 
-  // views + sync (P3)
+  // views
   viewCreate: (dbId: number, name: string, ty: "grid" | "board" | "calendar") =>
     call<DbView>("view_create", { dbId, name, ty }),
   viewDelete: (id: number) => call<void>("view_delete", { id }),
-  syncStatus: () => call<SyncStatus>("sync_status"),
-  syncInit: () => call<SyncStatus>("sync_init"),
-  syncSetRemote: (url: string) => call<SyncStatus>("sync_set_remote", { url }),
-  syncCommit: (message: string) => call<SyncStatus>("sync_commit", { message }),
-  syncPull: () => call<SyncStatus>("sync_pull"),
-  syncPush: () => call<SyncStatus>("sync_push"),
 
-  // AI chat history
-  chatSessionOpen: (pageId: number | null) =>
-    call<{ id: number; title: string; messages: Msg[] }>("chat_session_open", { pageId }),
-  chatAppend: (sessionId: number, role: string, content: string) =>
-    call<void>("chat_append", { sessionId, role, content }),
-  chatSessionGet: (id: number) =>
-    call<{ id: number; title: string; page_id: number | null; messages: Msg[] }>("chat_session_get", { id }),
-  chatSessions: () =>
-    call<{ id: number; page_id: number | null; title: string; mtime: number }[]>("chat_sessions"),
-  chatNewSession: (pageId: number | null) => call<number>("chat_new_session", { pageId }),
-  chatClear: (sessionId: number) => call<void>("chat_clear", { sessionId }),
+  // local agents (discovery + chat)
+  agentDiscover: () => call<AgentSettings>("agent_discover"),
+  agentAdd: (path: string) => call<AgentSettings>("agent_add", { path }),
+  agentRemove: (id: string) => call<AgentSettings>("agent_remove", { id }),
+  agentSetDefault: (id: string) => call<AgentSettings>("agent_set_default", { id }),
+  agentModels: (id: string) => call<string[]>("agent_models", { id }),
+  agentChat: (
+    streamId: string,
+    agentId: string,
+    prompt: string,
+    cwd: string,
+    resume: string | null,
+    permission: string,
+    model: string | null,
+    withMcp = true,
+    context: string[] = [],
+  ) =>
+    call<void>("agent_chat", {
+      streamId,
+      agentId,
+      prompt,
+      cwd,
+      resume,
+      permission,
+      model,
+      withMcp,
+      context,
+    }),
+  agentCancel: (streamId: string) => call<void>("agent_cancel", { streamId }),
+  agentSessionOpen: (pageId: number | null, agentId: string, cwd: string, permission: string) =>
+    call<AgentSession>("agent_session_open", { pageId, agentId, cwd, permission }),
+  agentSessionGet: (id: number) => call<AgentSession>("agent_session_get", { id }),
+  agentSessionNew: (
+    pageId: number | null,
+    agentId: string,
+    cwd: string,
+    permission: string,
+    model: string | null,
+  ) => call<number>("agent_session_new", { pageId, agentId, cwd, permission, model }),
+  agentSessionSetExternal: (
+    id: number,
+    externalId: string,
+    cwd: string,
+    permission: string,
+    model: string | null,
+  ) => call<void>("agent_session_set_external", { id, externalId, cwd, permission, model }),
+  agentAppend: (sessionId: number, role: string, content: string, meta?: string | null) =>
+    call<void>("agent_append", { sessionId, role, content, meta }),
+  agentSessions: (agentId?: string | null) =>
+    call<
+      { id: number; page_id: number | null; agent_id: string; title: string; mtime: number; external_id: string | null }[]
+    >("agent_sessions", { agentId }),
+  agentClear: (sessionId: number) => call<void>("agent_clear", { sessionId }),
+
+  // projects + project analysis (MCP tools drive scans/analysis; GUI confirms modules)
+  projectList: () => call<Project[]>("project_list"),
+  projectAdd: (name: string, roots: string[], excludes: string, brief: string) =>
+    call<Project>("project_add", { name, roots, excludes, brief }),
+  projectUpdate: (id: number, name: string, excludes: string, brief: string) =>
+    call<Project>("project_update", { id, name, excludes, brief }),
+  projectRemove: (id: number) => call<void>("project_remove", { id }),
+  analysisLatestRun: (projectId: number) =>
+    call<AnalysisRun | null>("analysis_latest_run", { projectId }),
+  analysisGetRun: (runId: number) => call<AnalysisRun>("analysis_get_run", { runId }),
+  analysisConfirmModules: (runId: number, modules: { key: string; name: string; include: boolean }[]) =>
+    call<AnalysisRun>("analysis_confirm_modules", { runId, modules }),
+  analysisProjectDocs: (projectId: number) =>
+    call<AnalysisDoc[]>("analysis_project_docs", { projectId }),
 
   // reminders
   dueTasks: () =>

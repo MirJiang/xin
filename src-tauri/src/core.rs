@@ -6,135 +6,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-/// 一个可用的模型服务（OpenAI 兼容 / DeepSeek / Ollama 本地……），可以配多个。
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(default)]
-pub struct AiProvider {
-    /// 稳定 id（前端生成），用于选中/切换
-    pub id: String,
-    /// 显示名，如「DeepSeek」
-    pub name: String,
-    /// "openai" = OpenAI 兼容（含 DeepSeek）| "ollama" = 本地 Ollama
-    pub kind: String,
-    /// openai: 到 /v1 为止；ollama: 到端口为止（如 http://127.0.0.1:11434）
-    pub base_url: String,
-    pub api_key: String,
-    pub model: String,
-}
-
-impl Default for AiProvider {
-    fn default() -> Self {
-        Self {
-            id: "default".into(),
-            name: "DeepSeek".into(),
-            kind: "openai".into(),
-            base_url: "https://api.deepseek.com/v1".into(),
-            api_key: String::new(),
-            model: "deepseek-chat".into(),
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize, Clone)]
-#[serde(default)]
-pub struct AiSettings {
-    /// 配置好的模型服务列表（顺序即展示顺序）
-    pub providers: Vec<AiProvider>,
-    /// 当前默认使用的 provider id（AI 面板里可以临时切换到别的）
-    pub active: String,
-    // ---- 旧版单 provider 配置：只读进来做迁移，保存时不再写回 ----
-    #[serde(default, skip_serializing, rename = "provider")]
-    pub legacy_provider: String,
-    #[serde(default, skip_serializing, rename = "model")]
-    pub legacy_model: String,
-    #[serde(default, skip_serializing, rename = "base_url")]
-    pub legacy_base_url: String,
-    #[serde(default, skip_serializing, rename = "api_key")]
-    pub legacy_api_key: String,
-    #[serde(default, skip_serializing, rename = "ollama_url")]
-    pub legacy_ollama_url: String,
-}
-
-impl Default for AiSettings {
-    fn default() -> Self {
-        Self {
-            providers: Vec::new(),
-            active: String::new(),
-            legacy_provider: String::new(),
-            legacy_model: String::new(),
-            legacy_base_url: String::new(),
-            legacy_api_key: String::new(),
-            legacy_ollama_url: String::new(),
-        }
-    }
-}
-
-impl AiSettings {
-    /// 把老配置迁移成列表，并保证「至少一个 provider、active 有效、id 唯一」。
-    /// 返回是否改动了配置（改动了就顺手落盘，免得每次启动都重算）。
-    pub fn normalize(&mut self) -> bool {
-        let mut changed = false;
-        if self.providers.is_empty() {
-            let legacy_ollama = self.legacy_provider == "ollama";
-            self.providers.push(if self.legacy_provider.is_empty() {
-                AiProvider::default()
-            } else {
-                AiProvider {
-                    id: "default".into(),
-                    name: if legacy_ollama { "Ollama（本地）".into() } else { "OpenAI 兼容".into() },
-                    kind: self.legacy_provider.clone(),
-                    base_url: if legacy_ollama {
-                        if self.legacy_ollama_url.is_empty() {
-                            "http://localhost:11434".into()
-                        } else {
-                            self.legacy_ollama_url.clone()
-                        }
-                    } else {
-                        self.legacy_base_url.clone()
-                    },
-                    api_key: self.legacy_api_key.clone(),
-                    model: self.legacy_model.clone(),
-                }
-            });
-            changed = true;
-        }
-        for p in self.providers.iter_mut() {
-            if p.id.trim().is_empty() {
-                p.id = format!("p{}", now());
-                changed = true;
-            }
-            if p.kind != "ollama" {
-                p.kind = "openai".into();
-            }
-            if p.name.trim().is_empty() {
-                p.name = if p.kind == "ollama" { "Ollama（本地）".into() } else { "OpenAI 兼容".into() };
-                changed = true;
-            }
-        }
-        let mut seen = std::collections::HashSet::new();
-        let before = self.providers.len();
-        self.providers.retain(|p| seen.insert(p.id.clone()));
-        if self.providers.len() != before {
-            changed = true;
-        }
-        if !self.providers.iter().any(|p| p.id == self.active) {
-            self.active = self.providers[0].id.clone();
-            changed = true;
-        }
-        changed
-    }
-
-    /// 取要用的 provider：指定 id → active → 第一个。
-    pub fn resolve(&self, id: Option<&str>) -> Result<AiProvider, String> {
-        let pick = id
-            .and_then(|want| self.providers.iter().find(|p| p.id == want))
-            .or_else(|| self.providers.iter().find(|p| p.id == self.active))
-            .or_else(|| self.providers.first())
-            .ok_or("还没有配置任何模型服务")?;
-        Ok(pick.clone())
-    }
-}
-
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct McpSettings {
@@ -164,11 +35,39 @@ pub struct Config {
     #[serde(default = "yes")]
     pub workspace_explicit: bool,
     #[serde(default)]
-    pub ai: AiSettings,
-    #[serde(default)]
     pub mcp: McpSettings,
     #[serde(default)]
     pub ext: ExtSettings,
+    /// 本机发现/手动添加的 agent（Claude Code、OpenCode…）
+    #[serde(default)]
+    pub agents: AgentSettings,
+}
+
+/// 一个本机 agent CLI 的登记项。登录态/模型配置在 agent 自己那边，Xin 不代管。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct AgentInfo {
+    pub id: String,
+    pub name: String,
+    /// claude | opencode | codex | ...（对话适配器按这个分）
+    pub kind: String,
+    pub path: String,
+    pub version: String,
+    /// 是否支持在 Xin 里对话（发现但未适配的为 false）
+    pub chat: bool,
+    /// 适配器还没在真机验证过的（Codex/Gemini/Cursor/Qwen）——UI 标“实验”
+    #[serde(default)]
+    pub experimental: bool,
+    /// auto | manual
+    pub source: String,
+    pub last_seen: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct AgentSettings {
+    #[serde(default)]
+    pub default: String,
+    #[serde(default)]
+    pub items: Vec<AgentInfo>,
 }
 
 fn yes() -> bool {
@@ -221,7 +120,6 @@ pub struct PageRow {
     pub created: i64,
     pub icon: Option<String>,
     pub favorite: bool,
-    pub cover: Option<String>,
     /// Content revision. Incremented on every page_save; used for conflict checks.
     pub rev: i64,
 }
@@ -235,7 +133,7 @@ pub struct NodeRef {
     pub subtitle: Option<String>,
 }
 
-const PAGE_COLS: &str = "id,folder_id,title,slug,rel_path,mtime,created,icon,favorite,cover,rev";
+const PAGE_COLS: &str = "id,folder_id,title,slug,rel_path,mtime,created,icon,favorite,rev";
 
 fn page_row(r: &rusqlite::Row) -> rusqlite::Result<PageRow> {
     Ok(PageRow {
@@ -248,8 +146,7 @@ fn page_row(r: &rusqlite::Row) -> rusqlite::Result<PageRow> {
         created: r.get(6)?,
         icon: r.get(7)?,
         favorite: r.get::<_, i64>(8)? != 0,
-        cover: r.get(9)?,
-        rev: r.get(10)?,
+        rev: r.get(9)?,
     })
 }
 
@@ -419,12 +316,14 @@ impl Core {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
-        // 老配置是「单个 AI provider」，这里迁移成列表并落盘一次
-        let migrated = cfg.ai.normalize();
-        let mut core = Self { cfg, cfg_path, db: None, ws: None, missing_ws: None, load_error: None };
-        if migrated {
-            let _ = core.save_config();
+        // 老配置里的 chat/experimental 可能还是旧适配器矩阵，启动时按当前能力刷新
+        crate::local_agent::refresh_flags(&mut cfg.agents.items);
+        if cfg.agents.default.is_empty() {
+            if let Some(a) = cfg.agents.items.iter().find(|a| a.chat) {
+                cfg.agents.default = a.id.clone();
+            }
         }
+        let mut core = Self { cfg, cfg_path, db: None, ws: None, missing_ws: None, load_error: None };
         if let Some(ws) = core.cfg.workspace.clone() {
             if Path::new(&ws).exists() {
                 if let Err(e) = core.open_workspace(PathBuf::from(&ws)) {
@@ -477,10 +376,9 @@ impl Core {
                icon TEXT,
                favorite INTEGER NOT NULL DEFAULT 0,
                deleted_at INTEGER,
-               cover TEXT, rev INTEGER NOT NULL DEFAULT 0);",
+               rev INTEGER NOT NULL DEFAULT 0);",
         )
         .map_err(|e| e.to_string())?;
-        add_column_if_missing(&db, "page", "cover", "TEXT")?;
         // content revision for MCP/GUI conflict detection
         add_column_if_missing(&db, "page", "rev", "INTEGER NOT NULL DEFAULT 0")?;
         // migrations for workspaces created by earlier builds
@@ -493,25 +391,75 @@ impl Core {
         // their files, so they cannot linger invisible (must run before the default-db check)
         purge_legacy_trash(&db, &path)?;
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS chat_session(
+            "             CREATE TABLE IF NOT EXISTS agent_session(
                id INTEGER PRIMARY KEY AUTOINCREMENT,
                page_id INTEGER,
+               agent_id TEXT NOT NULL,
                title TEXT NOT NULL DEFAULT '新会话',
+               external_id TEXT,
+               cwd TEXT,
+               permission TEXT,
+               model TEXT,
                created INTEGER NOT NULL,
                mtime INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS chat_message(
+             CREATE TABLE IF NOT EXISTS agent_message(
                id INTEGER PRIMARY KEY AUTOINCREMENT,
                session_id INTEGER NOT NULL,
                role TEXT NOT NULL,
                content TEXT NOT NULL,
+               meta TEXT,
                created INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS page_comment(
+             CREATE TABLE IF NOT EXISTS project(
                id INTEGER PRIMARY KEY AUTOINCREMENT,
-               page_id INTEGER NOT NULL,
-               author TEXT NOT NULL DEFAULT '我',
-               content TEXT NOT NULL,
-               resolved INTEGER NOT NULL DEFAULT 0,
-               created INTEGER NOT NULL);",
+               name TEXT NOT NULL,
+               brief TEXT,
+               folder_id INTEGER,
+               excludes TEXT NOT NULL DEFAULT '',
+               created INTEGER NOT NULL,
+               mtime INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS project_root(
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               project_id INTEGER NOT NULL,
+               path TEXT NOT NULL,
+               label TEXT,
+               sort INTEGER NOT NULL DEFAULT 0,
+               UNIQUE(project_id,path));
+             CREATE TABLE IF NOT EXISTS analysis_run(
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               project_id INTEGER NOT NULL,
+               stage TEXT NOT NULL DEFAULT 'module_review',
+               status TEXT NOT NULL DEFAULT 'pending_review',
+               agent TEXT,
+               model TEXT,
+               note TEXT,
+               created INTEGER NOT NULL,
+               updated INTEGER NOT NULL,
+               confirmed_at INTEGER);
+             CREATE TABLE IF NOT EXISTS analysis_module(
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               run_id INTEGER NOT NULL,
+               key TEXT NOT NULL,
+               name TEXT NOT NULL,
+               description TEXT,
+               paths TEXT NOT NULL DEFAULT '[]',
+               file_count INTEGER NOT NULL DEFAULT 0,
+               confidence TEXT,
+               status TEXT NOT NULL DEFAULT 'proposed',
+               analysis TEXT,
+               warnings TEXT,
+               updated INTEGER NOT NULL,
+               UNIQUE(run_id,key));
+             CREATE TABLE IF NOT EXISTS project_doc(
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               project_id INTEGER NOT NULL,
+               doc_key TEXT NOT NULL,
+               title TEXT NOT NULL,
+               page_id INTEGER,
+               content_hash TEXT,
+               page_rev INTEGER,
+               last_run_id INTEGER,
+               updated INTEGER NOT NULL,
+               UNIQUE(project_id,doc_key));",
         )
         .map_err(|e| e.to_string())?;
         // 旧的 tantivy 索引目录：搜索改成文件扫描后不再需要，顺手清掉（老工作区只会大一次）。
@@ -524,7 +472,7 @@ impl Core {
         crate::ext::ensure_schema(&db)?;
         self.db = Some(db);
         self.ws = Some(path.clone());
-        // 附件/封面预览：让本地资源服务知道工作区根目录（换工作区后自动跟着变）
+        // 附件预览：让本地资源服务知道工作区根目录（换工作区后自动跟着变）
         crate::assets::set_workspace(path.clone());
         // 文件监听：工作区 pages 目录（已接入文件夹在 vault_add 时补上）
         self.refresh_watch_roots();
@@ -974,64 +922,6 @@ impl Core {
         self.page_get(id)
     }
 
-    pub fn page_set_cover(&self, id: i64, cover: Option<&str>) -> Result<PageRow, String> {
-        let db = self.db()?;
-        db.execute(
-            "UPDATE page SET cover=?1, mtime=?2 WHERE id=?3",
-            rusqlite::params![cover, now(), id],
-        )
-        .map_err(|e| e.to_string())?;
-        self.page_get(id)
-    }
-
-    // ---------- page comments ----------
-
-    pub fn comments_list(&self, page_id: i64) -> Result<Vec<Value>, String> {
-        let db = self.db()?;
-        let mut st = db
-            .prepare("SELECT id,author,content,resolved,created FROM page_comment WHERE page_id=?1 ORDER BY id DESC")
-            .map_err(|e| e.to_string())?;
-        let rows = st
-            .query_map([page_id], |r| {
-                Ok(serde_json::json!({
-                    "id": r.get::<_, i64>(0)?,
-                    "author": r.get::<_, String>(1)?,
-                    "content": r.get::<_, String>(2)?,
-                    "resolved": r.get::<_, i64>(3)? != 0,
-                    "created": r.get::<_, i64>(4)?,
-                }))
-            })
-            .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
-    }
-
-    pub fn comment_add(&self, page_id: i64, content: &str) -> Result<Value, String> {
-        let db = self.db()?;
-        db.execute(
-            "INSERT INTO page_comment(page_id,author,content,resolved,created) VALUES(?1,'我',?2,0,?3)",
-            rusqlite::params![page_id, content, now()],
-        )
-        .map_err(|e| e.to_string())?;
-        let id = db.last_insert_rowid();
-        Ok(serde_json::json!({ "id": id, "author": "我", "content": content, "resolved": false, "created": now() }))
-    }
-
-    pub fn comment_resolve(&self, id: i64, resolved: bool) -> Result<(), String> {
-        let db = self.db()?;
-        db.execute(
-            "UPDATE page_comment SET resolved=?1 WHERE id=?2",
-            rusqlite::params![if resolved { 1 } else { 0 }, id],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    pub fn comment_delete(&self, id: i64) -> Result<(), String> {
-        let db = self.db()?;
-        db.execute("DELETE FROM page_comment WHERE id=?1", [id]).map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
     // ---------- favorites ----------
 
     pub fn favorites(&self) -> Result<Vec<NodeRef>, String> {
@@ -1082,7 +972,8 @@ impl Core {
     pub fn tool_kind(name: &str) -> &'static str {
         match name {
             "list_pages" | "read_page" | "search" | "db_list" | "list_tasks" | "list_folders"
-            | "mcp_permissions_get" | "server_status" | "ext_list" | "ext_read" => "read",
+            | "mcp_permissions_get" | "server_status" | "ext_list" | "ext_read"
+            | "list_projects" | "get_module_map" | "get_analysis_status" => "read",
             "delete_task" | "row_delete" | "page_delete" | "db_delete" | "field_delete" => {
                 "destructive"
             }
@@ -1178,141 +1069,199 @@ impl Core {
         Ok(())
     }
 
-    // ---------- AI chat history (spec §5 chat_session / chat_message) ----------
+    // ---------- local agent chat sessions ----------
 
-    /// Most recent session for a page (or the global one when `page_id` is null), if any.
-    pub fn chat_session_open(&self, page_id: Option<i64>) -> Result<Value, String> {
+    pub fn agent_session_open(
+        &self,
+        page_id: Option<i64>,
+        agent_id: &str,
+        cwd: &str,
+        permission: &str,
+    ) -> Result<Value, String> {
         let db = self.db()?;
-        let found: Option<(i64, String, i64)> = if let Some(pid) = page_id {
+        let found: Option<(i64, String, Option<String>, Option<String>, Option<String>, Option<String>)> =
             db.query_row(
-                "SELECT id,title,mtime FROM chat_session WHERE page_id=?1 ORDER BY mtime DESC LIMIT 1",
-                [pid],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                "SELECT id,title,external_id,cwd,permission,model FROM agent_session
+                 WHERE agent_id=?1 AND ((page_id IS NULL AND ?2 IS NULL) OR page_id=?2)
+                 ORDER BY mtime DESC LIMIT 1",
+                rusqlite::params![agent_id, page_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
             )
-            .ok()
-        } else {
-            db.query_row(
-                "SELECT id,title,mtime FROM chat_session WHERE page_id IS NULL ORDER BY mtime DESC LIMIT 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .ok()
-        };
-        let (id, title) = match found {
-            Some((id, title, _)) => (id, title),
+            .ok();
+        let id = match found {
+            Some((id, ..)) => id,
             None => {
                 let t = now();
-                let title = match page_id {
-                    Some(_) => "页面会话".to_string(),
-                    None => "新会话".to_string(),
-                };
                 db.execute(
-                    "INSERT INTO chat_session(page_id,title,created,mtime) VALUES(?1,?2,?3,?3)",
-                    rusqlite::params![page_id, title, t],
+                    "INSERT INTO agent_session(page_id,agent_id,title,cwd,permission,created,mtime)
+                     VALUES(?1,?2,'新会话',?3,?4,?5,?5)",
+                    rusqlite::params![page_id, agent_id, cwd, permission, t],
                 )
                 .map_err(|e| e.to_string())?;
-                (db.last_insert_rowid(), title)
+                db.last_insert_rowid()
             }
         };
-        Ok(serde_json::json!({ "id": id, "title": title, "messages": self.chat_messages(id)? }))
+        self.agent_session_get(id)
     }
 
-    pub fn chat_session_get(&self, id: i64) -> Result<Value, String> {
+    pub fn agent_session_get(&self, id: i64) -> Result<Value, String> {
         let db = self.db()?;
-        let (title, page_id) = db
-            .query_row("SELECT title,page_id FROM chat_session WHERE id=?1", [id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
-            })
-            .map_err(|e| format!("session {id} not found: {e}"))?;
+        let (page_id, agent_id, title, external_id, cwd, permission, model) = db
+            .query_row(
+                "SELECT page_id,agent_id,title,external_id,cwd,permission,model FROM agent_session WHERE id=?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<i64>>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                    ))
+                },
+            )
+            .map_err(|e| format!("agent session {id} not found: {e}"))?;
         Ok(serde_json::json!({
             "id": id,
-            "title": title,
             "page_id": page_id,
-            "messages": self.chat_messages(id)?,
+            "agent_id": agent_id,
+            "title": title,
+            "external_id": external_id,
+            "cwd": cwd,
+            "permission": permission,
+            "model": model,
+            "messages": self.agent_messages(id)?,
         }))
     }
 
-    pub fn chat_messages(&self, session_id: i64) -> Result<Vec<Value>, String> {
+    pub fn agent_messages(&self, session_id: i64) -> Result<Vec<Value>, String> {
         let db = self.db()?;
         let mut st = db
-            .prepare("SELECT role,content,created FROM chat_message WHERE session_id=?1 ORDER BY id")
+            .prepare("SELECT role,content,meta,created FROM agent_message WHERE session_id=?1 ORDER BY id")
             .map_err(|e| e.to_string())?;
         let rows = st
             .query_map([session_id], |r| {
                 Ok(serde_json::json!({
                     "role": r.get::<_, String>(0)?,
                     "content": r.get::<_, String>(1)?,
-                    "created": r.get::<_, i64>(2)?,
+                    "meta": r.get::<_, Option<String>>(2)?,
+                    "created": r.get::<_, i64>(3)?,
                 }))
             })
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 
-    pub fn chat_append(&self, session_id: i64, role: &str, content: &str) -> Result<(), String> {
+    pub fn agent_append(
+        &self,
+        session_id: i64,
+        role: &str,
+        content: &str,
+        meta: Option<&str>,
+    ) -> Result<(), String> {
         let db = self.db()?;
         let t = now();
         db.execute(
-            "INSERT INTO chat_message(session_id,role,content,created) VALUES(?1,?2,?3,?4)",
-            rusqlite::params![session_id, role, content, t],
+            "INSERT INTO agent_message(session_id,role,content,meta,created) VALUES(?1,?2,?3,?4,?5)",
+            rusqlite::params![session_id, role, content, meta, t],
         )
         .map_err(|e| e.to_string())?;
-        // first user message becomes the session title (AppFlowy-style)
         if role == "user" {
-            let has_title: bool = db
+            let first: bool = db
                 .query_row(
-                    "SELECT COUNT(1) FROM chat_message WHERE session_id=?1 AND role='user'",
+                    "SELECT COUNT(1) FROM agent_message WHERE session_id=?1 AND role='user'",
                     [session_id],
                     |r| r.get::<_, i64>(0),
                 )
                 .unwrap_or(0)
                 == 1;
-            if has_title {
+            if first {
                 let title: String = content.chars().take(24).collect();
                 db.execute(
-                    "UPDATE chat_session SET title=?1 WHERE id=?2",
+                    "UPDATE agent_session SET title=?1 WHERE id=?2",
                     rusqlite::params![title, session_id],
                 )
                 .map_err(|e| e.to_string())?;
             }
         }
-        db.execute("UPDATE chat_session SET mtime=?1 WHERE id=?2", rusqlite::params![t, session_id])
+        db.execute("UPDATE agent_session SET mtime=?1 WHERE id=?2", rusqlite::params![t, session_id])
             .map_err(|e| e.to_string())?;
         Ok(())
     }
 
-    pub fn chat_sessions(&self) -> Result<Vec<Value>, String> {
+    pub fn agent_session_new(
+        &self,
+        page_id: Option<i64>,
+        agent_id: &str,
+        cwd: &str,
+        permission: &str,
+        model: Option<&str>,
+    ) -> Result<i64, String> {
+        let db = self.db()?;
+        let t = now();
+        db.execute(
+            "INSERT INTO agent_session(page_id,agent_id,title,cwd,permission,model,created,mtime)
+             VALUES(?1,?2,'新会话',?3,?4,?5,?6,?6)",
+            rusqlite::params![page_id, agent_id, cwd, permission, model, t],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(db.last_insert_rowid())
+    }
+
+    pub fn agent_session_set_external(
+        &self,
+        id: i64,
+        external_id: &str,
+        cwd: &str,
+        permission: &str,
+        model: Option<&str>,
+    ) -> Result<(), String> {
+        let db = self.db()?;
+        db.execute(
+            "UPDATE agent_session SET external_id=?1,cwd=?2,permission=?3,model=?4,mtime=?5 WHERE id=?6",
+            rusqlite::params![external_id, cwd, permission, model, now(), id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn agent_sessions(&self, agent_id: Option<&str>) -> Result<Vec<Value>, String> {
         let db = self.db()?;
         let mut st = db
-            .prepare("SELECT id,page_id,title,mtime FROM chat_session ORDER BY mtime DESC LIMIT 50")
+            .prepare(
+                "SELECT id,page_id,agent_id,title,mtime,external_id FROM agent_session
+                 WHERE (?1 IS NULL OR agent_id=?1) ORDER BY mtime DESC LIMIT 50",
+            )
             .map_err(|e| e.to_string())?;
         let rows = st
-            .query_map([], |r| {
+            .query_map([agent_id], |r| {
                 Ok(serde_json::json!({
                     "id": r.get::<_, i64>(0)?,
                     "page_id": r.get::<_, Option<i64>>(1)?,
-                    "title": r.get::<_, String>(2)?,
-                    "mtime": r.get::<_, i64>(3)?,
+                    "agent_id": r.get::<_, String>(2)?,
+                    "title": r.get::<_, String>(3)?,
+                    "mtime": r.get::<_, i64>(4)?,
+                    "external_id": r.get::<_, Option<String>>(5)?,
                 }))
             })
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 
-    pub fn chat_new_session(&self, page_id: Option<i64>) -> Result<i64, String> {
+    pub fn agent_clear(&self, session_id: i64) -> Result<(), String> {
         let db = self.db()?;
-        let t = now();
-        db.execute(
-            "INSERT INTO chat_session(page_id,title,created,mtime) VALUES(?1,'新会话',?2,?2)",
-            rusqlite::params![page_id, t],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(db.last_insert_rowid())
-    }
-
-    pub fn chat_clear(&self, session_id: i64) -> Result<(), String> {
-        let db = self.db()?;
-        db.execute("DELETE FROM chat_message WHERE session_id=?1", [session_id])
+        db.execute("DELETE FROM agent_message WHERE session_id=?1", [session_id])
             .map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -1453,7 +1402,7 @@ impl Core {
     // ---------- sync (git) ----------
 
     /// Fold the WAL back into `index.sqlite` before Git captures it. The WAL/SHM files are
-    /// ignored by Git; without this a clone would silently miss recent writes.
+    /// 手动 checkpoint WAL（备份/外部工具前用；测试也用它验证 WAL）。
     pub fn checkpoint_wal(&self) -> Result<(), String> {
         let Some(db) = &self.db else { return Ok(()) };
         for _ in 0..3 {
@@ -1465,30 +1414,7 @@ impl Core {
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        Err("数据库正被其他进程占用，暂时无法 checkpoint；请关闭 MCP 后重试 Git 操作".into())
-    }
-
-    pub fn sync_status(&self) -> Result<crate::sync::SyncStatus, String> {
-        Ok(crate::sync::status(self.ws()?))
-    }
-    pub fn sync_init(&self) -> Result<crate::sync::SyncStatus, String> {
-        self.checkpoint_wal()?;
-        crate::sync::init(self.ws()?)
-    }
-    pub fn sync_set_remote(&self, url: &str) -> Result<crate::sync::SyncStatus, String> {
-        crate::sync::set_remote(self.ws()?, url)
-    }
-    pub fn sync_commit(&self, message: &str) -> Result<crate::sync::SyncStatus, String> {
-        self.checkpoint_wal()?;
-        crate::sync::commit(self.ws()?, message)
-    }
-    pub fn sync_pull(&self) -> Result<crate::sync::SyncStatus, String> {
-        self.checkpoint_wal()?;
-        crate::sync::pull(self.ws()?)
-    }
-    pub fn sync_push(&self) -> Result<crate::sync::SyncStatus, String> {
-        self.checkpoint_wal()?;
-        crate::sync::push(self.ws()?)
+        Err("数据库正被其他进程占用，暂时无法 checkpoint；请关闭 MCP 后重试".into())
     }
 
     fn slugify(title: &str) -> String {
@@ -1637,11 +1563,48 @@ impl Core {
     }
 
     pub fn page_rename(&self, id: i64, title: &str) -> Result<PageRow, String> {
-        let db = self.db()?;
-        db.execute("UPDATE page SET title=?1, mtime=?2 WHERE id=?3", rusqlite::params![title, now(), id])
-            .map_err(|e| e.to_string())?;
         let row = self.page_get(id)?;
-        Ok(row)
+        let slug = Self::slugify(title);
+        if slug == row.slug {
+            let db = self.db()?;
+            db.execute("UPDATE page SET title=?1, mtime=?2 WHERE id=?3", rusqlite::params![title, now(), id])
+                .map_err(|e| e.to_string())?;
+            return self.page_get(id);
+        }
+        // 文件名跟着标题走；同一目录重名时 unique_rel 会补 -2、-3，不覆盖别人
+        let (slug, rel) = self.unique_rel(row.folder_id, &slug)?;
+        if rel != row.rel_path {
+            let ws = self.ws()?;
+            let old = ws.join(&row.rel_path);
+            let new = ws.join(&rel);
+            if let Some(parent) = new.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            for ext in ["md", "json"] {
+                let o = old.with_extension(ext);
+                let n = new.with_extension(ext);
+                if o.exists() {
+                    // Windows 不区分大小写：只改大小写时 old/new 指向同一个文件，别当冲突
+                    let same = n.exists()
+                        && std::fs::canonicalize(&o).ok() == std::fs::canonicalize(&n).ok();
+                    if same {
+                        continue;
+                    }
+                    if n.exists() {
+                        // 数据库里查过重名，这里通常是工作区里散落的同名文件：不覆盖
+                        return Err(format!("文件名冲突：{}", n.display()));
+                    }
+                    std::fs::rename(&o, &n).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        let db = self.db()?;
+        db.execute(
+            "UPDATE page SET title=?1, slug=?2, rel_path=?3, mtime=?4 WHERE id=?5",
+            rusqlite::params![title, slug, rel, now(), id],
+        )
+        .map_err(|e| e.to_string())?;
+        self.page_get(id)
     }
 
     pub fn page_move(&self, id: i64, folder_id: Option<i64>) -> Result<PageRow, String> {
@@ -1818,6 +1781,143 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 改名要同时改页面标题与磁盘文件名（.md + .json sidecar）；同名自动加后缀。
+    #[test]
+    fn page_rename_moves_files_and_avoids_name_clash() {
+        let dir = std::env::temp_dir().join(format!(
+            "xin-rename-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = temp_core("rename", &dir);
+        let ws = core.ws().unwrap().to_path_buf();
+
+        let a = core.page_create(None, "旧标题", None).unwrap();
+        let old_md = ws.join(&a.rel_path);
+        let old_json = old_md.with_extension("json");
+        assert!(old_md.exists() && old_json.exists(), "新建页应有 .md 与 sidecar");
+
+        let renamed = core.page_rename(a.id, "会议记录 2026-11-30").unwrap();
+        assert_eq!(renamed.title, "会议记录 2026-11-30");
+        let new_md = ws.join(&renamed.rel_path);
+        assert!(renamed.slug.starts_with("会议记录"), "{}", renamed.slug);
+        assert!(!old_md.exists() && !old_json.exists(), "旧文件随改名一起移走");
+        assert!(new_md.exists() && new_md.with_extension("json").exists(), "新文件就位");
+        let md = std::fs::read_to_string(&new_md).unwrap();
+        assert!(md.contains("旧标题"), "改名只动文件名，不改正文：{md}");
+
+        // 同名页面：文件名自动补后缀，谁都不覆盖
+        let b = core.page_create(None, "另一页", None).unwrap();
+        let b_renamed = core.page_rename(b.id, "会议记录 2026-11-30").unwrap();
+        assert_eq!(b_renamed.title, renamed.title);
+        assert_ne!(b_renamed.rel_path, renamed.rel_path, "同名文件自动加 -2");
+        assert!(ws.join(&b_renamed.rel_path).exists());
+        assert!(new_md.exists(), "先改名的页面文件仍在");
+
+        // 文件夹里的页面改名后仍留在原文件夹
+        let folder = core.folder_create(None, "项目").unwrap();
+        let c = core.page_create(Some(folder.id), "夹内页", None).unwrap();
+        let c_renamed = core.page_rename(c.id, "夹内页改名").unwrap();
+        assert!(c_renamed.rel_path.starts_with("pages/项目/"), "{}", c_renamed.rel_path);
+        assert!(ws.join(&c_renamed.rel_path).exists());
+
+        drop(core);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 项目分析：扫描 → 提案 → 未确认拒绝保存 → 确认 → 保存分析/写文档 → 幂等更新。
+    #[test]
+    fn project_scan_confirm_and_write_doc() {
+        let dir = std::env::temp_dir().join(format!(
+            "xin-analysis-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = temp_core("analysis", &dir);
+        let sample = dir.join("sample");
+        std::fs::create_dir_all(sample.join("src").join("auth")).unwrap();
+        std::fs::create_dir_all(sample.join("src").join("orders")).unwrap();
+        std::fs::write(
+            sample.join("src").join("auth").join("login.rs"),
+            "pub fn login(name: &str) -> bool { !name.is_empty() }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            sample.join("src").join("orders").join("create.rs"),
+            "pub fn create_order(items: usize) -> Result<(), String> { if items == 0 { Err(\"empty\".into()) } else { Ok(()) } }\n",
+        )
+        .unwrap();
+
+        let folder = core.folder_create(None, "项目文档").unwrap();
+        let project = crate::analysis::create_project(
+            &core,
+            "示例项目",
+            &[sample.to_string_lossy().to_string()],
+            "",
+            "简介",
+            folder.id,
+        )
+        .unwrap();
+        let pid = project["id"].as_i64().unwrap();
+        let run = crate::analysis::scan_project(&core, pid, false).unwrap();
+        let rid = run["id"].as_i64().unwrap();
+        assert!(run["modules"].as_array().unwrap().len() >= 2, "{run:#?}");
+
+        let modules = json!([
+            { "key": "auth", "name": "登录", "paths": ["src/auth"], "confidence": "high" },
+            { "key": "orders", "name": "订单", "paths": ["src/orders"], "confidence": "high" }
+        ]);
+        let run = crate::analysis::propose_modules(&core, rid, &modules).unwrap();
+        assert_eq!(run["status"], "pending_review");
+
+        let analysis = json!({
+            "purpose": "账号登录",
+            "business_rules": [{
+                "rule": "用户名不能为空",
+                "evidence": [{ "path": "src/auth/login.rs", "line": 1, "quote": "pub fn login" }],
+                "confidence": "high"
+            }]
+        });
+        assert!(
+            crate::analysis::save_analysis(&core, rid, "auth", &analysis, true).is_err(),
+            "未确认前不能写分析"
+        );
+
+        let confirmed = json!([
+            { "key": "auth", "name": "登录", "include": true },
+            { "key": "orders", "name": "订单", "include": false }
+        ]);
+        let run = crate::analysis::confirm_modules(&core, rid, &confirmed).unwrap();
+        assert_eq!(run["status"], "running");
+        assert!(run["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["key"] == "orders" && m["status"] == "excluded"));
+
+        let saved = crate::analysis::save_analysis(&core, rid, "auth", &analysis, true).unwrap();
+        assert_eq!(saved["warnings"].as_array().unwrap().len(), 0, "{saved:#?}");
+        let page_id = saved["doc"]["page_id"].as_i64().unwrap();
+        let (page, _, md) = core.page_load(page_id).unwrap();
+        assert_eq!(page.title, "登录");
+        assert!(md.contains("用户名不能为空"), "{md}");
+        assert_eq!(crate::analysis::project_docs(&core, pid).unwrap().len(), 1);
+
+        let saved2 = crate::analysis::save_analysis(&core, rid, "auth", &analysis, true).unwrap();
+        assert_eq!(saved2["doc"]["action"], "updated", "重跑应更新同一页而不是新建");
+
+        drop(core);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// MCP re-reads policy on every call but refuses to switch workspace underneath the process.
     #[test]
     fn mcp_reloads_policy_and_pins_workspace() {
@@ -1947,49 +2047,6 @@ mod tests {
     }
 
     /// 老配置是一个 provider，读进来要能迁移成列表；保存时不再写旧字段。
-    #[test]
-    fn migrates_legacy_single_provider_ai_config() {
-        let legacy: Config = serde_json::from_str(
-            r#"{
-                "workspace": null,
-                "ai": {
-                    "provider": "ollama",
-                    "model": "llama3.1",
-                    "base_url": "",
-                    "api_key": "",
-                    "ollama_url": "http://127.0.0.1:9999"
-                }
-            }"#,
-        )
-        .unwrap();
-        let mut ai = legacy.ai;
-        assert!(ai.normalize(), "迁移算作改动");
-        assert_eq!(ai.providers.len(), 1);
-        assert_eq!(ai.providers[0].kind, "ollama");
-        assert_eq!(ai.providers[0].base_url, "http://127.0.0.1:9999", "ollama 地址迁到 base_url");
-        assert_eq!(ai.providers[0].model, "llama3.1");
-        assert_eq!(ai.active, ai.providers[0].id, "active 指向唯一 provider");
-
-        let saved = serde_json::to_string(&ai).unwrap();
-        assert!(!saved.contains("\"ollama_url\""), "旧字段不再写回");
-        assert!(saved.contains("\"providers\""));
-
-        // 再多一条也只能有一个 active，resolve 能按 id 取
-        let extra = AiProvider {
-            id: "second".into(),
-            name: "DeepSeek".into(),
-            kind: "openai".into(),
-            base_url: "https://api.deepseek.com/v1".into(),
-            api_key: "k".into(),
-            model: "deepseek-chat".into(),
-        };
-        ai.providers.push(extra.clone());
-        assert!(!ai.normalize(), "已有有效配置时不再改");
-        assert_eq!(ai.resolve(Some("second")).unwrap().model, "deepseek-chat");
-        assert_eq!(ai.resolve(None).unwrap().id, ai.active, "不指定时用默认");
-        assert!(ai.resolve(Some("nope")).unwrap().id == ai.active, "未知 id 回落到默认");
-    }
-
     fn blocks(text: &str) -> Value {
         json!([{
             "id": "b1",

@@ -1,0 +1,115 @@
+---
+name: xin-project-analysis
+description: Analyze a registered project through Xin's MCP tools: scan candidate modules, propose a business module map, wait for the human to confirm it in Xin, then analyze each confirmed module with file:line evidence and write the docs into Xin. Use when the user asks to analyze a project's business logic and the `xin` MCP server is available.
+---
+
+# Xin 项目分析
+
+你在给 Xin 里的项目做业务逻辑分析。**不要直接改源码，不要跳过人工确认。**
+
+## 前置检查
+
+1. 调 `list_projects`，确认目标项目已经登记（有 id / roots / folder）。
+2. 如果项目不存在：告诉用户到 **Xin → 设置 → 项目分析 → 添加项目** 登记源码目录，等他做完再继续。
+3. 如果 Xin 的 MCP 权限不够写：让用户到 **设置 → MCP 权限** 切到「读写」或「全部」，并确认 `scan_project` / `propose_modules` / `save_module_analysis` / `write_project_doc` 开启。
+
+## 流程
+
+### 1. 扫描
+
+调 `scan_project(project_id)`。
+
+- 返回 `run_id` 和候选模块（目录/文件数/入口/样例）。
+- 已有 `pending_review` 的 run 会复用；要强制新建才传 `force: true`。
+- 扫描是确定性的，不代表业务模块；下一步由你归并。
+
+### 2. 读关键文件并归并业务模块
+
+- 先读 README、构建文件、入口文件（main/index/app/routes/controllers）、SQL/迁移，再读候选目录里的关键文件。
+- 归并成 **业务能力**，不要按 controller/service/mapper 这种技术分层拆。
+- 目标 8~15 个模块；单个模块文件数超过 80 就先拆。
+- 每个模块给：`key`（稳定短横线命名）、`name`（业务名）、`description`、`paths`（项目内相对目录/文件数组）、`confidence`。
+
+调 `propose_modules(run_id, modules)`。
+
+### 3. 停下来等人工确认
+
+- `propose_modules` 会返回 `status: "pending_review"`。
+- **停止当前回合**，告诉用户：
+
+  > 我提议了 N 个模块。请到 Xin → 设置 → 项目分析 → 选中这个项目，勾选/改名后点「确认范围」，确认后回复我「继续」。
+
+- 不要自己调确认；确认只能由 Xin GUI 完成。
+
+### 4. 继续前检查
+
+调 `get_module_map(run_id)`：
+
+- `review_required: true` / `status: "pending_review"`：用户还没确认，停下来等。
+- `status: "running"`：只处理 `status == "confirmed"` 的模块；`excluded` 跳过。
+
+### 5. 逐模块分析
+
+对每个 confirmed 模块：
+
+1. 读模块目录和相关共享类型/入口；不要只读一个文件。
+2. 按下面的 schema 产出结构化分析。
+3. 调 `save_module_analysis(run_id, module_key, analysis, write_doc: true)`。
+4. 看返回的 `warnings`：有证据路径/行号/引文警告就修正后重试，别把假引用写进文档。
+
+模块分析的 JSON：
+
+```json
+{
+  "purpose": "这个模块解决什么业务问题",
+  "responsibilities": ["..."],
+  "entry_points": [
+    { "path": "src/auth/login.rs", "line": 1, "why": "登录入口" }
+  ],
+  "business_rules": [
+    {
+      "rule": "提交前必须校验明细非空",
+      "evidence": [{ "path": "src/orders/create.rs", "line": 4, "quote": "items == 0" }],
+      "confidence": "high"
+    }
+  ],
+  "data_models": [
+    { "name": "Session", "fields": ["token"], "evidence": [] }
+  ],
+  "dependencies": [{ "module": "auth", "why": "..." }],
+  "edge_cases": [{ "case": "...", "evidence": [], "confidence": "medium" }],
+  "open_questions": ["..."],
+  "confidence": "high"
+}
+```
+
+**证据规则**
+
+- `path` 必须是项目内相对路径；`line` 是 1-based。
+- `quote` 尽量写该行/附近的原文片段，Xin 会校验；不要编造。
+- 宁可 `confidence: "medium"` + 写进 `open_questions`，也不要编一条假规则。
+
+### 6. 写总览/业务流/术语
+
+模块文档由 `save_module_analysis` 自动写。额外的文档用 `write_project_doc(run_id, doc_key, title, markdown)`：
+
+- `overview`：项目做什么、技术栈、模块地图、关键流程、风险。
+- `flow/<key>`：选 3~5 条关键业务流，按「触发 → 步骤（带 file:line）→ 数据变化 → 异常」写。
+- `glossary`：领域术语 → 代码里的对应模块/字段。
+
+Markdown 以 `# 标题` 开头；Xin 会写到项目文档目录的对应子目录。
+
+### 7. 收尾
+
+调 `get_analysis_status(run_id)`：
+
+- 还有未分析模块：继续第 5 步。
+- 有 `warnings`：在回复里列出，不要隐藏。
+- 全部完成：给用户一段总结，附上文档页面/标题，并列出 `open_questions`。
+
+## 不要做
+
+- 不要自己确认模块；不要绕过 `pending_review` 写文档。
+- 不要修改源码（Xin 的权限默认也会拦 Edit/Write/Bash）。
+- 不要把整个仓库塞进上下文；按模块读，用 `Grep`/`Glob` 找引用。
+- 不要在文档里写没有证据的业务规则；低置信度放 `open_questions`。

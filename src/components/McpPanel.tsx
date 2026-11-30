@@ -11,11 +11,18 @@ const TOOLS: { name: string; kind: "read" | "write" | "destructive"; label: stri
   { name: "search", kind: "read", label: "全文搜索" },
   { name: "db_list", kind: "read", label: "列出数据库" },
   { name: "list_tasks", kind: "read", label: "列出任务" },
+  { name: "list_projects", kind: "read", label: "列出项目" },
+  { name: "get_module_map", kind: "read", label: "读取模块地图" },
+  { name: "get_analysis_status", kind: "read", label: "分析进度" },
   { name: "create_page", kind: "write", label: "新建页面" },
   { name: "update_page", kind: "write", label: "更新页面" },
   { name: "create_task", kind: "write", label: "新建任务" },
   { name: "update_task", kind: "write", label: "更新任务" },
   { name: "delete_task", kind: "destructive", label: "删除任务" },
+  { name: "scan_project", kind: "write", label: "扫描项目" },
+  { name: "propose_modules", kind: "write", label: "提交模块提案" },
+  { name: "save_module_analysis", kind: "write", label: "保存模块分析" },
+  { name: "write_project_doc", kind: "write", label: "写项目文档" },
 ];
 
 const POLICY_LABEL: Record<string, string> = { read: "只读", rw: "读写", all: "全部" };

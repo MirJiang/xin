@@ -5,7 +5,7 @@ Tauri 2（Rust + 系统 WebView2）+ React/TypeScript/Vite + BlockNote 块编辑
 
 - 规格书：[轻量AppFlowy替代_Tauri_构建规格书.md](轻量AppFlowy替代_Tauri_构建规格书.md)
 - 安装器：[中文安装器方案 A（Inno Setup）](docs/安装器改版-候选方案.md)
-- 验证报告：[P0](docs/P0-spike-验证报告.md) · [P1](docs/P1-MVP-验证报告.md) · [P2](docs/P2-数据库域-验证报告.md) · [P2.5 界面/菜单对齐 AppFlowy](docs/P2.5-界面菜单对齐AppFlowy-验证报告.md) · [P3 日历+Git 同步](docs/P3-日历与Git同步-验证报告.md) · [P3.5 交互与性能补强](docs/P3.5-交互与性能补强-验证报告.md) · P4：[MCP 权限与 AI 历史](docs/P4-1-MCP权限与AI历史-验证报告.md) · [提醒通知](docs/P4-2-提醒通知-验证报告.md) · [视图与表格可调](docs/P4-3-视图与表格可调-验证报告.md) · [表格批量与转换](docs/P4-4-表格批量与转换-验证报告.md) · [日历增强](docs/P4-5-日历增强-验证报告.md) · [页面树拖拽与多选](docs/P4-6-页面树拖拽与多选-验证报告.md) · [封面目录评论](docs/P4-7-页面级封面目录评论-验证报告.md) · [AI 增强](docs/P4-10-AI增强-验证报告.md) · [细节打磨（配色/搜索框/设置页）](docs/P4-12-细节打磨-验证报告.md) · [MCP v2 对照 dbx 审计](docs/MCP-v2-对照dbx-审计.md) · [MCP v3 拆分与 P0 修复](docs/MCP-v3-拆分与P0修复-验证报告.md) · [MCP v4 富文本/WAL/原子写/轮询](docs/MCP-v4-富文本与WAL-验证报告.md) · [MCP v5 表格与签名更新](docs/MCP-v5-表格与自动更新-验证报告.md) · [MCP v6 更新回滚与后台提示](docs/MCP-v6-更新回滚与后台提示-验证报告.md) · [MCP v7 安装器与启动健康检查](docs/MCP-v7-安装器与启动健康检查-验证报告.md) · [更新器 v8 下载与重启安装](docs/更新器-v8-下载与重启安装-验证报告.md) · [更新器 v9 左下角入口与弹窗](docs/更新器-v9-左下角入口与更新弹窗-验证报告.md) · [UI v10 顶栏与搜索弹窗](docs/UI-v10-顶栏与搜索弹窗-验证报告.md) · [搜索重构与导出](docs/搜索重构与导出-验证报告.md) · [Windows 自动更新](docs/UPDATE.md) · [更新器非目标清单（冻结）](docs/更新器-非目标清单.md)
+- 验证报告：[P0](docs/P0-spike-验证报告.md) · [P1](docs/P1-MVP-验证报告.md) · [P2](docs/P2-数据库域-验证报告.md) · [P2.5 界面/菜单对齐 AppFlowy](docs/P2.5-界面菜单对齐AppFlowy-验证报告.md) · [P3 日历+Git 同步](docs/P3-日历与Git同步-验证报告.md) · [P3.5 交互与性能补强](docs/P3.5-交互与性能补强-验证报告.md) · P4：[MCP 权限与 AI 历史](docs/P4-1-MCP权限与AI历史-验证报告.md) · [提醒通知](docs/P4-2-提醒通知-验证报告.md) · [视图与表格可调](docs/P4-3-视图与表格可调-验证报告.md) · [表格批量与转换](docs/P4-4-表格批量与转换-验证报告.md) · [日历增强](docs/P4-5-日历增强-验证报告.md) · [页面树拖拽与多选](docs/P4-6-页面树拖拽与多选-验证报告.md) · [封面目录评论](docs/P4-7-页面级封面目录评论-验证报告.md) · [AI 增强](docs/P4-10-AI增强-验证报告.md) · [细节打磨（配色/搜索框/设置页）](docs/P4-12-细节打磨-验证报告.md) · [MCP v2 对照 dbx 审计](docs/MCP-v2-对照dbx-审计.md) · [MCP v3 拆分与 P0 修复](docs/MCP-v3-拆分与P0修复-验证报告.md) · [MCP v4 富文本/WAL/原子写/轮询](docs/MCP-v4-富文本与WAL-验证报告.md) · [MCP v5 表格与签名更新](docs/MCP-v5-表格与自动更新-验证报告.md) · [MCP v6 更新回滚与后台提示](docs/MCP-v6-更新回滚与后台提示-验证报告.md) · [MCP v7 安装器与启动健康检查](docs/MCP-v7-安装器与启动健康检查-验证报告.md) · [更新器 v8 下载与重启安装](docs/更新器-v8-下载与重启安装-验证报告.md) · [更新器 v9 左下角入口与弹窗](docs/更新器-v9-左下角入口与更新弹窗-验证报告.md) · [UI v10 顶栏与搜索弹窗](docs/UI-v10-顶栏与搜索弹窗-验证报告.md) · [搜索重构与导出](docs/搜索重构与导出-验证报告.md) · [新建页面直接进内容页](docs/新建页面直接进内容页-验证报告.md) · [去掉页面级封面/目录/评论](docs/去掉页面级封面目录评论-验证报告.md) · [本地 Agent 发现与对话设计](docs/本地Agent发现与对话-设计规划.md) · [项目分析工具设计](docs/项目分析工具-设计规划.md) · [本地 Agent 与项目分析验证](docs/本地Agent与项目分析-验证报告.md) · [AI 页签与页签菜单](docs/AI页签与页签菜单-验证报告.md) · [旧代码清理](docs/旧代码清理-验证报告.md) · [本地 Agent 工作台](docs/本地Agent工作台-验证报告.md) · [项目设置：列表与多目录](docs/项目设置-列表与多目录-验证报告.md) · [目录选择统一原生](docs/目录选择统一原生-验证报告.md) · [Windows 自动更新](docs/UPDATE.md) · [更新器非目标清单（冻结）](docs/更新器-非目标清单.md)
 
 ## 开发
 
@@ -40,8 +40,6 @@ node scripts\build-sidecar.cjs                  # 构建独立 MCP：target\debu
 node scripts\mcp-audit.cjs                      # MCP 冲突审计（默认 xin-mcp.exe）
 node scripts\mcp-test.cjs                       # 页面/搜索 MCP 回归
 node scripts\p2-task-test.cjs                   # 数据域任务工具回归
-node scripts\p3-sync-test.cjs                   # Git 同步全链路回归
-node scripts\mock-ai.cjs                        # 本地 mock AI provider（8787）
 ```
 
 **MCP 是独立进程**：`xin-mcp.exe` 和 GUI 共享 `xin-core` 库，但生命周期分开。GUI 的
@@ -86,19 +84,20 @@ args: ["/c", "C:\\VibeCodingProject\\xin\\scripts\\xin-mcp.cmd"]
 
 ## 功能
 
-- **界面/菜单**：**无边框窗口**（自绘最小化/最大化/关闭按钮、八向边缘拖拽调整大小、顶栏双击最大化）；**多文档页签**（一个打开的文件一个页签，**放在顶栏原面包屑的位置**，可切换 / 中键或 × 关闭，页面被删自动收起）；对齐 AppFlowy 结构（工作区卡 ⋯菜单 → 搜索 Ctrl+P → 新建页 → 收藏 → 「个人」分组树）；**顶栏 = 页签 + 页面图标(emoji) + AI（机器人）、更新、设置 + 窗口按钮**（页面级的收藏 / 分享 / ⋯ 菜单已撤）；**全局右键菜单**（页面行 / 文件夹 / 数据库 / 表格行 / 看板卡片 / 空白处，自绘浮层：Escape 关闭、方向键 + Enter 选择，文本框保留系统菜单）；**中性配色**（浅色：浅灰窗口底 + 白面板；深色：中性灰；无色强调、无边框，**浅色 / 深色 / 跟随系统** 三档，对齐 AppFlowy 的外观设置）、**搜索弹窗**（侧栏/菜单/Ctrl+P/Ctrl+F 打开：输入即搜、↑↓ 选择、Enter 打开并定位高亮、Esc 关闭、搜索历史与「仅当前文件夹」；内容页不再常驻搜索框）、**设置**（**独立内容页**，不是弹窗：左分区 常规 / **模型** / **快捷键** / MCP / 关于，右内容，Esc 返回；MCP 能力级别用页签）。
-- **文档**：文件夹树（**拖拽移动/多选批量**，文件夹里可以同时放页面和数据库）、块编辑（BlockNote）、`.md` 镜像 + `.json` sidecar 落盘、自动保存、Markdown 导出、**删除即永久删除（无回收站）**、**封面图、页内目录、评论、页面图标**、**图片上传（本地 attachments）**。
+- **界面/菜单**：**无边框窗口**（自绘最小化/最大化/关闭按钮、八向边缘拖拽调整大小、顶栏双击最大化）；**多文档页签**（一个打开的文件一个页签，**放在顶栏原面包屑的位置**，可切换 / 中键或 × 关闭，页面被删自动收起）；对齐 AppFlowy 结构（工作区卡 ⋯菜单 → 搜索 Ctrl+P → 新建页 → 收藏 → 「个人」分组树）；**顶栏 = 页签 + 页面图标(emoji) + AI（机器人）、更新、设置 + 窗口按钮**（页面级的收藏 / 分享 / ⋯ 菜单已撤）；**全局右键菜单**（页面行 / 文件夹 / 数据库 / 表格行 / 看板卡片 / 空白处，自绘浮层：Escape 关闭、方向键 + Enter 选择，文本框保留系统菜单）；**中性配色**（浅色：浅灰窗口底 + 白面板；深色：中性灰；无色强调、无边框，**浅色 / 深色 / 跟随系统** 三档，对齐 AppFlowy 的外观设置）、**搜索弹窗**（侧栏/菜单/Ctrl+P/Ctrl+F 打开：输入即搜、↑↓ 选择、Enter 打开并定位高亮、Esc 关闭、搜索历史与「仅当前文件夹」；内容页不再常驻搜索框）、**设置**（**独立内容页**，不是弹窗：左分区 常规 / **本地 Agent** / **项目** / **快捷键** / MCP / 关于，右内容，Esc 返回；MCP 能力级别用页签）。
+- **文档**：文件夹树（**拖拽移动/多选批量**，文件夹里可以同时放页面和数据库）、**新建页面直接打开内容页**（默认「未命名 / 未命名 2」并全选标题，第一行输入自动成为页面标题与 `.md` 文件名；手动改名后不再覆盖）、块编辑（BlockNote）、`.md` 镜像 + `.json` sidecar 落盘、自动保存、Markdown 导出、**删除即永久删除（无回收站）**、**页面图标**、**图片上传（本地 attachments）**。
 - **搜索**：**文件即索引**（直接扫 Markdown，中文单字/多词都能命中，不建倒排索引、无重建/跨进程锁；外部文本文件走 SQLite 文本缓存）；**搜索历史、限定文件夹（后端过滤）、打开后定位高亮**。
-- **AI / 模型**：**多提供商列表**（OpenAI 兼容 / DeepSeek / 自建 / Ollama 本地，可添加任意多个，列表里编辑、删除、设为默认）；AI 面板顶部**随时切换提供商与模型**（切换会记住默认）；流式聊天（**可中断**）、**多轮上下文裁剪**、**模型列表拉取**（未保存的表单也能试拉验证 key/地址）、总结/整理/续写可插入文档；**聊天历史持久化**（按页会话）。
+- **AI / 本地 Agent**：**已取消在线模型**，只留本机 agent。自动发现 **Claude Code / OpenCode / Codex / Gemini CLI / Cursor Agent / Qwen Code**（扫 PATH + 常见安装目录，解析真实 exe、跑 `--version`；可手动加路径、设默认）；Claude Code、OpenCode 已真机验证，其余标「实验」。**机器人图标打开独立 AI 页签**，页头 `AI 助手` 后跟模式 **对话 / 项目分析**：对话不选目录，自动把当前打开的页面、外部文件、接入目录作为上下文（Claude 额外 `--add-dir`）；项目分析选登记项目（用项目源码目录）。底部输入框左侧点 agent 名弹下拉切换，右下可选模型；**默认完全权限，不显示权限行**；Claude Code 自动注入 Xin MCP，OpenCode 走自己的配置。流式对话、工具卡片、停止、多轮 resume、会话历史都在 AI 页签里。页签右键支持**关闭所有 / 当前 / 左右**，涉及 AI 或未保存内容先确认。
+- **项目**：设置 → 项目只有项目列表；添加项目是应用内弹窗，一个项目可以加多个源码目录（弹窗里逐个添加/移除），保存时自动在当前工作区建同名文档目录。外部 agent 或 Xin 内本地 agent 通过 MCP `scan_project` 扫候选模块、`propose_modules` 提业务模块，**人在 Xin 里点「确认 N」弹窗勾选/改名确认范围**，之后逐模块 `save_module_analysis`（校验 `file:line` 证据）并写模块文档，`write_project_doc` 写总览/业务流/术语。文档是普通页面，幂等更新，用户改过的页面返回 DOC_CONFLICT 不覆盖。外部 agent 的 skill 模板见 [docs/agent-skills/project-analysis/SKILL.md](docs/agent-skills/project-analysis/SKILL.md)。
 - **数据库域**：表格（虚拟滚动、**列宽拖拽/列冻结/行高三档/多选批量**）+ 看板（跨列与**列内排序**）+ 日历（月/周、**跨天事件、周期重复、周起始日**、拖拽改期、逾期标红）；工具栏 **筛选（持久化）**/排序（持久化）/分组/字段显隐重排/**类型转换**/**整库导出 CSV（Excel 友好）或 JSON**；字段类型 text/number/select/multi_select/date/checkbox/url；数据库可建在**工作区根目录或任意文件夹**下（删文件夹会一并删掉里面的库）。
 - **提醒**：今日/逾期横幅 + 每日一次系统通知。
-- **MCP**：**独立 `xin-mcp` 进程**（与 GUI 共享 `xin-core`，设置页一键复制指向稳定副本，不受 GUI 更新锁影响）；`list_pages/list_folders/read_page/create_page/update_page/search/db_list/list_tasks/create_task/update_task/delete_task/server_status`；**权限分级（只读/读写/全部）+ 逐工具开关**（允许即执行，不允许直接拒绝，无审批队列；每次调用重读配置，改权限不用重启）；`update_task(delete)` 改为必须「全部」权限，并提供独立的 `delete_task`；页面写冲突用 `rev/expected_rev`，GUI 每 4s 探测外部 rev 并提示重新加载/覆盖；**markdown 支持粗斜体、链接、嵌套列表、任务列表、引用、代码块、图片**；**SQLite WAL + 页面文件原子写**；**一键复制接入配置**（通用 / Claude / Cursor / Cline / Windsurf，VS Code 用 `servers`+`type:stdio`）。
+- **MCP**：**独立 `xin-mcp` 进程**（与 GUI 共享 `xin-core`，设置页一键复制指向稳定副本，不受 GUI 更新锁影响）；`list_pages/list_folders/read_page/create_page/update_page/search/db_list/list_tasks/create_task/update_task/delete_task/server_status` + 项目分析 `list_projects/scan_project/propose_modules/get_module_map/save_module_analysis/write_project_doc/get_analysis_status`；**权限分级（只读/读写/全部）+ 逐工具开关**（允许即执行，不允许直接拒绝，无审批队列；每次调用重读配置，改权限不用重启）；`update_task(delete)` 改为必须「全部」权限，并提供独立的 `delete_task`；页面写冲突用 `rev/expected_rev`，GUI 每 4s 探测外部 rev 并提示重新加载/覆盖；**markdown 支持粗斜体、链接、嵌套列表、任务列表、引用、代码块、图片**；**SQLite WAL + 页面文件原子写**；**一键复制接入配置**（通用 / Claude / Cursor / Cline / Windsurf，VS Code 用 `servers`+`type:stdio`）。
 
 ## 结构
 
 ```
 src/            React 前端（侧栏/顶栏/编辑器/数据域/搜索/AI/设置）
-src-tauri/      Rust：xin-core 库（core/db/search/md/ai/sync/mcp/mcp_host）
+src-tauri/      Rust：xin-core 库（core/db/search/md/local_agent/analysis/mcp/mcp_host）
                 + xin 桌面壳（main/commands/bridge）+ xin-mcp 独立 stdio 进程
                 + binaries/（Tauri sidecar 产物）
 docs/           正式文档与验证证据
@@ -107,4 +106,4 @@ scripts/        回归、审计、sidecar 构建脚本
 
 ## 里程碑
 
-P0 spike ✅ → P1 MVP ✅ → P2 数据库域 ✅ → P2.5 界面/菜单对齐 AppFlowy（结构）✅ → P3 日历 + Git 同步 ✅ → P3.5 交互与性能补强 ✅ → P4 收尾（MCP 权限/审批、AI 历史与增强、提醒、视图筛选、表格批量/冻结/类型转换、日历跨天重复、页面树拖拽、封面目录评论、图片上传、搜索增强）✅ → P4-12 细节打磨（纸墨配色、搜索框、设置页分栏、深浅主题）✅ → 外观收敛（去强调色 / 无边框 / 去 Git 同步入口 / MCP 改页签）✅ → 底色改中性浅色（对齐 AppFlowy 三档主题）✅ → 搜索改文件扫描（去 tantivy）+ 整库导出 CSV/JSON ✅。
+P0 spike ✅ → P1 MVP ✅ → P2 数据库域 ✅ → P2.5 界面/菜单对齐 AppFlowy（结构）✅ → P3 日历 + Git 同步 ✅ → P3.5 交互与性能补强 ✅ → P4 收尾（MCP 权限/审批、AI 历史与增强、提醒、视图筛选、表格批量/冻结/类型转换、日历跨天重复、页面树拖拽、图片上传、搜索增强）✅ → P4-12 细节打磨（纸墨配色、搜索框、设置页分栏、深浅主题）✅ → 外观收敛（去强调色 / 无边框 / 去 Git 同步入口 / MCP 改页签）✅ → 底色改中性浅色（对齐 AppFlowy 三档主题）✅ → 搜索改文件扫描（去 tantivy）+ 整库导出 CSV/JSON ✅ → 新建页面直接进内容页 + 第一行自动命名 ✅ → 去掉页面级封面/目录/评论 ✅ → 本地 Agent 发现/对话 + 项目分析 MCP 工具/GUI 确认 ✅ → 取消在线模型 / AI 改页签 + 页签关闭菜单/未保存确认 ✅ → 本地 Agent 工作台（多 agent 选择/模型/权限/工具/会话）✅ → 项目设置改项目列表 + 多目录添加弹窗 ✅。

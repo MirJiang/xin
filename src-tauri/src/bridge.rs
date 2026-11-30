@@ -1,8 +1,9 @@
 //! Dev/web bridge: `xin.exe --bridge [port]` serves the same core over HTTP so the
 //! frontend can run in a plain browser (CDP-testable) without Tauri IPC.
-//! POST /cmd/<name> {args} -> {ok, value|error}; GET /events -> SSE (ai-delta/ai-done).
-use xin_core::ai::{self, Msg};
+//! POST /cmd/<name> {args} -> {ok, value|error}; GET /events -> SSE (agent events).
+use xin_core::analysis;
 use xin_core::core::Core;
+use xin_core::local_agent;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -24,6 +25,29 @@ fn gi(args: &Value, key: &str) -> Option<i64> {
 }
 fn gs<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     g(args, key).and_then(|v| v.as_str())
+}
+
+fn unique_root_folder(c: &Core, name: &str) -> String {
+    let base = {
+        let n = name.trim();
+        if n.is_empty() { "项目" } else { n }
+    };
+    let folders = c.folder_list().unwrap_or_default();
+    let names: std::collections::HashSet<&str> = folders
+        .iter()
+        .filter(|f| f.parent_id.is_none())
+        .map(|f| f.name.as_str())
+        .collect();
+    if !names.contains(base) {
+        return base.to_string();
+    }
+    for n in 2..1000 {
+        let cand = format!("{base} {n}");
+        if !names.contains(cand.as_str()) {
+            return cand;
+        }
+    }
+    format!("{base} 2")
 }
 
 fn dispatch(
@@ -59,26 +83,6 @@ fn dispatch(
             gi(args, "id").ok_or("id required")?,
             gs(args, "icon")
         )?)),
-        "page_set_cover" => Ok(json!(c.page_set_cover(
-            gi(args, "id").ok_or("id required")?,
-            gs(args, "cover")
-        )?)),
-        "comments_list" => Ok(json!(c.comments_list(gi(args, "pageId").ok_or("pageId required")?)?)),
-        "comment_add" => Ok(json!(c.comment_add(
-            gi(args, "pageId").ok_or("pageId required")?,
-            gs(args, "content").ok_or("content required")?
-        )?)),
-        "comment_resolve" => {
-            c.comment_resolve(
-                gi(args, "id").ok_or("id required")?,
-                g(args, "resolved").and_then(|v| v.as_bool()).unwrap_or(true),
-            )?;
-            Ok(Value::Null)
-        }
-        "comment_delete" => {
-            c.comment_delete(gi(args, "id").ok_or("id required")?)?;
-            Ok(Value::Null)
-        }
         "page_set_favorite" => Ok(json!(c.page_set_favorite(
             gi(args, "id").ok_or("id required")?,
             g(args, "favorite").and_then(|v| v.as_bool()).unwrap_or(false)
@@ -201,28 +205,249 @@ fn dispatch(
             Ok(Value::Null)
         }
         "due_tasks" => Ok(json!(c.due_tasks()?)),
-        "chat_session_open" => Ok(c.chat_session_open(gi(args, "pageId"))?),
-        "chat_session_get" => Ok(c.chat_session_get(gi(args, "id").ok_or("id required")?)?),
-        "chat_append" => {
-            c.chat_append(
-                gi(args, "sessionId").ok_or("sessionId required")?,
-                gs(args, "role").ok_or("role required")?,
-                gs(args, "content").ok_or("content required")?,
+        "agent_discover" => {
+            let items = local_agent::discover(&c.cfg.agents.items);
+            c.cfg.agents.items = items;
+            if c.cfg.agents.default.is_empty() {
+                if let Some(a) = c.cfg.agents.items.iter().find(|a| a.chat) {
+                    c.cfg.agents.default = a.id.clone();
+                }
+            }
+            c.save_config()?;
+            Ok(json!(c.cfg.agents))
+        }
+        "agent_add" => {
+            let info = local_agent::probe(gs(args, "path").ok_or("path required")?)?;
+            c.cfg.agents.items.retain(|a| !a.path.eq_ignore_ascii_case(&info.path));
+            c.cfg.agents.items.push(info.clone());
+            if c.cfg.agents.default.is_empty() && info.chat {
+                c.cfg.agents.default = info.id;
+            }
+            c.save_config()?;
+            Ok(json!(c.cfg.agents))
+        }
+        "agent_remove" => {
+            let id = gs(args, "id").ok_or("id required")?;
+            c.cfg.agents.items.retain(|a| a.id != id);
+            if c.cfg.agents.default == id {
+                c.cfg.agents.default = c
+                    .cfg
+                    .agents
+                    .items
+                    .iter()
+                    .find(|a| a.chat)
+                    .map(|a| a.id.clone())
+                    .unwrap_or_default();
+            }
+            c.save_config()?;
+            Ok(json!(c.cfg.agents))
+        }
+        "agent_set_default" => {
+            let id = gs(args, "id").ok_or("id required")?;
+            if !c.cfg.agents.items.iter().any(|a| a.id == id) {
+                return Err(format!("agent {id} 不存在"));
+            }
+            c.cfg.agents.default = id.to_string();
+            c.save_config()?;
+            Ok(json!(c.cfg.agents))
+        }
+        "agent_models" => {
+            let id = gs(args, "id").ok_or("id required")?;
+            let a = c
+                .cfg
+                .agents
+                .items
+                .iter()
+                .find(|a| a.id == id)
+                .cloned()
+                .ok_or_else(|| format!("agent {id} 不存在"))?;
+            drop(c);
+            Ok(json!(local_agent::models_for(&a)?))
+        }
+        "agent_chat" => {
+            let agent_id = gs(args, "agentId").unwrap_or("");
+            let agent = c
+                .cfg
+                .agents
+                .items
+                .iter()
+                .find(|a| a.id == agent_id)
+                .cloned()
+                .or_else(|| c.cfg.agents.items.iter().find(|a| a.chat).cloned())
+                .ok_or("还没有可用的本地 agent")?;
+            let cwd = gs(args, "cwd")
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string())
+                .or_else(|| c.cfg.workspace.clone())
+                .ok_or("还没有打开工作区")?;
+            let stream_id = gs(args, "streamId").ok_or("streamId required")?.to_string();
+            let bus2 = bus.clone();
+            let sid = stream_id.clone();
+            let emit: Arc<dyn Fn(local_agent::Event) + Send + Sync> = Arc::new(move |ev| {
+                let name = match ev.kind.as_str() {
+                    "started" => "agent-started",
+                    "delta" => "agent-delta",
+                    "tool" => "agent-tool",
+                    "done" => "agent-done",
+                    _ => "agent-error",
+                };
+                let payload = json!({
+                    "id": sid,
+                    "sessionId": ev.session_id,
+                    "delta": ev.text,
+                    "text": ev.text,
+                    "name": ev.name,
+                    "detail": ev.detail,
+                    "error": ev.error,
+                    "cost": ev.cost,
+                    "usage": ev.usage,
+                });
+                broadcast(&bus2, name, payload);
+            });
+            local_agent::start_turn(
+                local_agent::TurnReq {
+                    stream_id,
+                    agent,
+                    prompt: gs(args, "prompt").ok_or("prompt required")?.to_string(),
+                    cwd,
+                    resume: gs(args, "resume").map(|s| s.to_string()),
+                    permission: gs(args, "permission").unwrap_or("doc").to_string(),
+                    model: gs(args, "model").map(|s| s.to_string()),
+                    with_mcp: g(args, "withMcp")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true),
+                    context: g(args, "context")
+                        .and_then(|v| v.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                },
+                emit,
             )?;
             Ok(Value::Null)
         }
-        "chat_sessions" => Ok(json!(c.chat_sessions()?)),
-        "chat_new_session" => Ok(json!(c.chat_new_session(gi(args, "pageId"))?)),
-        "chat_clear" => {
-            c.chat_clear(gi(args, "sessionId").ok_or("sessionId required")?)?;
+        "agent_cancel" => {
+            local_agent::cancel(gs(args, "streamId").ok_or("streamId required")?);
             Ok(Value::Null)
         }
-        "sync_status" => Ok(json!(c.sync_status()?)),
-        "sync_init" => Ok(json!(c.sync_init()?)),
-        "sync_set_remote" => Ok(json!(c.sync_set_remote(gs(args, "url").ok_or("url required")?)?)),
-        "sync_commit" => Ok(json!(c.sync_commit(gs(args, "message").unwrap_or("xin: sync"))?)),
-        "sync_pull" => Ok(json!(c.sync_pull()?)),
-        "sync_push" => Ok(json!(c.sync_push()?)),
+        "agent_session_open" => Ok(c.agent_session_open(
+            gi(args, "pageId"),
+            gs(args, "agentId").ok_or("agentId required")?,
+            gs(args, "cwd").unwrap_or(""),
+            gs(args, "permission").unwrap_or("doc"),
+        )?),
+        "agent_session_get" => Ok(c.agent_session_get(gi(args, "id").ok_or("id required")?)?),
+        "agent_session_new" => Ok(json!(c.agent_session_new(
+            gi(args, "pageId"),
+            gs(args, "agentId").ok_or("agentId required")?,
+            gs(args, "cwd").unwrap_or(""),
+            gs(args, "permission").unwrap_or("doc"),
+            gs(args, "model"),
+        )?)),
+        "agent_session_set_external" => {
+            c.agent_session_set_external(
+                gi(args, "id").ok_or("id required")?,
+                gs(args, "externalId").ok_or("externalId required")?,
+                gs(args, "cwd").unwrap_or(""),
+                gs(args, "permission").unwrap_or("doc"),
+                gs(args, "model"),
+            )?;
+            Ok(Value::Null)
+        }
+        "agent_append" => {
+            c.agent_append(
+                gi(args, "sessionId").ok_or("sessionId required")?,
+                gs(args, "role").ok_or("role required")?,
+                gs(args, "content").ok_or("content required")?,
+                gs(args, "meta"),
+            )?;
+            Ok(Value::Null)
+        }
+        "agent_sessions" => Ok(json!(c.agent_sessions(gs(args, "agentId"))?)),
+        "agent_clear" => {
+            c.agent_clear(gi(args, "sessionId").ok_or("sessionId required")?)?;
+            Ok(Value::Null)
+        }
+        "project_list" => Ok(json!(analysis::list_projects(&c)?)),
+        "project_add" => {
+            let name = gs(args, "name").ok_or("name required")?;
+            let roots: Vec<String> = g(args, "roots")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            let folder_name = unique_root_folder(&c, name);
+            let folder = c.folder_create(None, &folder_name)?;
+            Ok(json!(analysis::create_project(
+                &c,
+                name,
+                &roots,
+                gs(args, "excludes").unwrap_or(""),
+                gs(args, "brief").unwrap_or(""),
+                folder.id
+            )?))
+        }
+        "project_update" => Ok(json!(analysis::update_project(
+            &c,
+            gi(args, "id").ok_or("id required")?,
+            gs(args, "name").ok_or("name required")?,
+            gs(args, "brief").unwrap_or(""),
+            gs(args, "excludes").unwrap_or("")
+        )?)),
+        "project_remove" => {
+            analysis::remove_project(&c, gi(args, "id").ok_or("id required")?)?;
+            Ok(Value::Null)
+        }
+        "analysis_latest_run" => Ok(json!(analysis::latest_run(
+            &c,
+            gi(args, "projectId").ok_or("projectId required")?
+        )?)),
+        "analysis_get_run" => Ok(json!(analysis::get_run(
+            &c,
+            gi(args, "runId").ok_or("runId required")?
+        )?)),
+        "analysis_confirm_modules" => Ok(json!(analysis::confirm_modules(
+            &c,
+            gi(args, "runId").ok_or("runId required")?,
+            g(args, "modules").ok_or("modules required")?
+        )?)),
+        "analysis_project_docs" => Ok(json!(analysis::project_docs(
+            &c,
+            gi(args, "projectId").ok_or("projectId required")?
+        )?)),
+        "scan_project" => Ok(json!(analysis::scan_project(
+            &c,
+            gi(args, "projectId").ok_or("projectId required")?,
+            g(args, "force").and_then(|v| v.as_bool()).unwrap_or(false)
+        )?)),
+        "propose_modules" => Ok(json!(analysis::propose_modules(
+            &c,
+            gi(args, "runId").ok_or("runId required")?,
+            g(args, "modules").ok_or("modules required")?
+        )?)),
+        "save_module_analysis" => Ok(json!(analysis::save_analysis(
+            &c,
+            gi(args, "runId").ok_or("runId required")?,
+            gs(args, "moduleKey").ok_or("moduleKey required")?,
+            g(args, "analysis").ok_or("analysis required")?,
+            g(args, "writeDoc").and_then(|v| v.as_bool()).unwrap_or(true)
+        )?)),
+        "write_project_doc" => Ok(json!(analysis::write_project_doc(
+            &c,
+            gi(args, "runId").ok_or("runId required")?,
+            gs(args, "docKey").ok_or("docKey required")?,
+            gs(args, "title").ok_or("title required")?,
+            gs(args, "markdown").ok_or("markdown required")?,
+            gi(args, "expectedRev"),
+            g(args, "force").and_then(|v| v.as_bool()).unwrap_or(false)
+        )?)),
+        "get_analysis_status" => Ok(json!(analysis::status(
+            &c,
+            gi(args, "runId").ok_or("runId required")?
+        )?)),
+
         "page_load" => {
             let (row, blocks, md) = c.page_load(gi(args, "id").ok_or("id required")?)?;
             Ok(json!({ "page": row, "blocks": blocks, "markdown": md }))
@@ -374,59 +599,6 @@ fn dispatch(
                 }
             }
             Ok(Value::Null)
-        }
-        "ai_models" => {
-            let provider = c.cfg.ai.resolve(gs(args, "providerId").as_deref())?;
-            Ok(json!(rt.block_on(xin_core::ai::list_models(&provider))?))
-        }
-        "ai_models_probe" => {
-            let provider: xin_core::core::AiProvider =
-                serde_json::from_value(g(args, "provider").cloned().ok_or("provider required")?).map_err(|e| e.to_string())?;
-            Ok(json!(rt.block_on(xin_core::ai::list_models(&provider))?))
-        }
-        "ai_cancel" => {
-            xin_core::ai::cancel(gs(args, "streamId").ok_or("streamId required")?);
-            Ok(Value::Null)
-        }
-        "ai_settings_get" => Ok(json!(c.cfg.ai)),
-        "ai_settings_set" => {
-            let mut ai: xin_core::core::AiSettings =
-                serde_json::from_value(g(args, "ai").cloned().ok_or("ai required")?).map_err(|e| e.to_string())?;
-            ai.normalize();
-            c.cfg.ai = ai;
-            c.save_config()?;
-            Ok(Value::Null)
-        }
-        "ai_chat" => {
-            let mut provider = c.cfg.ai.resolve(gs(args, "providerId"))?;
-            if let Some(m) = gs(args, "model").filter(|m| !m.trim().is_empty()) {
-                provider.model = m.to_string();
-            }
-            let sid = gs(args, "streamId").ok_or("streamId required")?.to_string();
-            let messages: Vec<Msg> = serde_json::from_value(g(args, "messages").cloned().ok_or("messages required")?).map_err(|e| e.to_string())?;
-            let mut trimmed = messages;
-            if trimmed.len() > 12 {
-                trimmed.split_off(trimmed.len() - 12);
-            }
-            drop(c);
-            let bus2 = bus.clone();
-            let sid2 = sid.clone();
-            let sid_for_call = sid2.clone();
-            let text = rt.block_on(ai::chat_stream(&provider, &sid_for_call, &trimmed, move |delta| {
-                broadcast(&bus2, "ai-delta", json!({ "id": sid2, "delta": delta }));
-            }))?;
-            broadcast(bus, "ai-done", json!({ "id": sid, "text": text }));
-            Ok(json!(text))
-        }
-        "ai_task" => {
-            let mut provider = c.cfg.ai.resolve(gs(args, "providerId"))?;
-            if let Some(m) = gs(args, "model").filter(|m| !m.trim().is_empty()) {
-                provider.model = m.to_string();
-            }
-            let (_r, _b, md) = c.page_load(gi(args, "pageId").ok_or("pageId required")?)?;
-            let task = gs(args, "task").ok_or("task required")?.to_string();
-            drop(c);
-            Ok(json!(rt.block_on(ai::chat_once(&provider, &ai::task_messages(&task, &md)))?))
         }
         _ => Err(format!("unknown command: {name}")),
     }

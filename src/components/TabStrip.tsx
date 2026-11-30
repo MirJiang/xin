@@ -1,4 +1,4 @@
-import { FileAudio, FileSpreadsheet, FileText, FileVideo, Image as ImageIcon, Table2, X } from "lucide-react";
+import { Bot, FileAudio, FileSpreadsheet, FileText, FileVideo, Image as ImageIcon, Table2, X } from "lucide-react";
 import type { Database, ExtFile, Page } from "../api";
 import { tabKey, type Tab } from "../store";
 
@@ -30,18 +30,22 @@ export default function TabStrip({
   dbs,
   extFiles,
   extDirty,
+  dirtyTabs,
   active,
   onActivate,
   onClose,
+  onMenu,
 }: {
   tabs: Tab[];
   pages: Page[];
   dbs: Database[];
   extFiles: ExtFile[];
   extDirty: Record<number, boolean>;
+  dirtyTabs?: Record<string, boolean>;
   active: Tab | null;
   onActivate: (t: Tab) => void;
   onClose: (t: Tab) => void;
+  onMenu?: (t: Tab, e: React.MouseEvent) => void;
 }) {
   if (tabs.length === 0) return null;
   const activeKey = active ? tabKey(active) : "";
@@ -53,17 +57,22 @@ export default function TabStrip({
         const page = t.kind === "page" ? pages.find((p) => p.id === t.id) : undefined;
         const db = t.kind === "db" ? dbs.find((d) => d.id === t.id) : undefined;
         const ext = t.kind === "ext" ? extFiles.find((f) => f.id === t.id) : undefined;
-        const title = page?.title || db?.name || ext?.name || "未命名";
-        const dirty = t.kind === "ext" && extDirty[t.id];
+        const title =
+          t.kind === "ai"
+            ? "AI 助手"
+            : page?.title || db?.name || ext?.name || "未命名";
+        const dirty =
+          (t.kind === "ext" && extDirty[t.id]) || (t.kind !== "ext" && !!dirtyTabs?.[tabKey(t)]);
         const missing = t.kind === "ext" && ext?.missing;
         return (
           <div
             key={tabKey(t)}
             role="tab"
             aria-selected={on}
-            title={ext?.path || title}
+            title={t.kind === "ai" ? "AI 助手" : ext?.path || title}
             className={"tab" + (on ? " on" : "") + (missing ? " missing" : "") + (dirty ? " dirty" : "")}
             onClick={() => onActivate(t)}
+            onContextMenu={(e) => onMenu?.(t, e)}
             onAuxClick={(e) => {
               if (e.button === 1) {
                 e.preventDefault();
@@ -74,6 +83,8 @@ export default function TabStrip({
             <span className="tab-ico">
               {page?.icon ? (
                 <span className="tab-emoji">{page.icon}</span>
+              ) : t.kind === "ai" ? (
+                <Bot size={13} />
               ) : t.kind === "ext" ? (
                 extIcon(ext?.kind)
               ) : t.kind === "db" ? (

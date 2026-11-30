@@ -1,6 +1,7 @@
 //! MCP stdio server (JSON-RPC 2.0).
 //! Runs in the standalone `xin-mcp` binary; the desktop shell keeps `--mcp` only as a
 //! backwards-compatible fallback. Tools: pages / search / database domain / status.
+use crate::analysis;
 use crate::core::Core;
 use crate::mcp_host::build_id;
 use crate::md;
@@ -174,6 +175,69 @@ fn tools() -> Value {
             "server_status",
             "当前 MCP 进程状态：构建、工作区、策略、可执行文件、pid",
             json!({ "type": "object", "properties": {} })
+        ),
+        read_tool(
+            "list_projects",
+            "列出 Xin 里登记的待分析项目（id/name/roots/folder/最近 run）",
+            json!({ "type": "object", "properties": {} })
+        ),
+        {
+            "name": "scan_project",
+            "description": "确定性扫描项目的源码目录，返回 run_id 和候选模块（文件数/入口/样例）。已有等待确认的 run 默认复用",
+            "inputSchema": { "type": "object", "properties": {
+                "project_id": { "type": "integer" },
+                "force": { "type": "boolean", "description": "为 true 时新建 run，不复用 pending" }
+            }, "required": ["project_id"] },
+            "annotations": { "readOnlyHint": false, "openWorldHint": false }
+        },
+        {
+            "name": "propose_modules",
+            "description": "把确定性候选归并成业务模块（名称/说明/路径/置信度）。提交后状态变 pending_review，必须让用户去 Xin 的『项目分析』页确认后才能继续",
+            "inputSchema": { "type": "object", "properties": {
+                "run_id": { "type": "integer" },
+                "modules": { "type": "array", "items": { "type": "object", "properties": {
+                    "key": { "type": "string" },
+                    "name": { "type": "string" },
+                    "description": { "type": "string" },
+                    "paths": { "type": "array", "items": { "type": "string" } },
+                    "confidence": { "type": "string" }
+                }, "required": ["key", "name"] } }
+            }, "required": ["run_id", "modules"] },
+            "annotations": { "readOnlyHint": false, "openWorldHint": false }
+        },
+        read_tool(
+            "get_module_map",
+            "读取 run 的模块地图和确认状态；review_required=true 时不要继续分析",
+            json!({ "type": "object", "properties": { "run_id": { "type": "integer" } }, "required": ["run_id"] })
+        ),
+        {
+            "name": "save_module_analysis",
+            "description": "保存单个已确认模块的结构化分析（规则必须带 path/line 证据），默认同时写模块文档。未确认的模块会被拒绝",
+            "inputSchema": { "type": "object", "properties": {
+                "run_id": { "type": "integer" },
+                "module_key": { "type": "string" },
+                "analysis": { "type": "object" },
+                "write_doc": { "type": "boolean", "description": "默认 true；false 只存分析" }
+            }, "required": ["run_id", "module_key", "analysis"] },
+            "annotations": { "readOnlyHint": false, "openWorldHint": false }
+        },
+        {
+            "name": "write_project_doc",
+            "description": "把一篇 Markdown 写入项目文档目录（按 doc_key 幂等更新；用户改过的页面会返回 DOC_CONFLICT，除非 force）",
+            "inputSchema": { "type": "object", "properties": {
+                "run_id": { "type": "integer" },
+                "doc_key": { "type": "string", "description": "如 overview / glossary / flow/order-submit" },
+                "title": { "type": "string" },
+                "markdown": { "type": "string" },
+                "expected_rev": { "type": "integer" },
+                "force": { "type": "boolean" }
+            }, "required": ["run_id", "doc_key", "title", "markdown"] },
+            "annotations": { "readOnlyHint": false, "openWorldHint": false }
+        },
+        read_tool(
+            "get_analysis_status",
+            "查看分析进度：模块总数/已分析/文档数/证据警告/下一步建议",
+            json!({ "type": "object", "properties": { "run_id": { "type": "integer" } }, "required": ["run_id"] })
         )
     ])
 }
@@ -419,6 +483,41 @@ fn dispatch(core: &Core, name: &str, args: &Value) -> Result<Value, String> {
                 "tools": tools().as_array().map(|a| a.len()).unwrap_or(0)
             }))
         }
+        "list_projects" => Ok(json!(analysis::list_projects(core)?)),
+        "scan_project" => Ok(analysis::scan_project(
+            core,
+            args.get("project_id").and_then(|v| v.as_i64()).ok_or("project_id required")?,
+            args.get("force").and_then(|v| v.as_bool()).unwrap_or(false),
+        )?),
+        "propose_modules" => Ok(analysis::propose_modules(
+            core,
+            args.get("run_id").and_then(|v| v.as_i64()).ok_or("run_id required")?,
+            args.get("modules").ok_or("modules required")?,
+        )?),
+        "get_module_map" => Ok(analysis::get_run(
+            core,
+            args.get("run_id").and_then(|v| v.as_i64()).ok_or("run_id required")?,
+        )?),
+        "save_module_analysis" => Ok(analysis::save_analysis(
+            core,
+            args.get("run_id").and_then(|v| v.as_i64()).ok_or("run_id required")?,
+            args.get("module_key").and_then(|v| v.as_str()).ok_or("module_key required")?,
+            args.get("analysis").ok_or("analysis required")?,
+            args.get("write_doc").and_then(|v| v.as_bool()).unwrap_or(true),
+        )?),
+        "write_project_doc" => Ok(analysis::write_project_doc(
+            core,
+            args.get("run_id").and_then(|v| v.as_i64()).ok_or("run_id required")?,
+            args.get("doc_key").and_then(|v| v.as_str()).ok_or("doc_key required")?,
+            args.get("title").and_then(|v| v.as_str()).ok_or("title required")?,
+            args.get("markdown").and_then(|v| v.as_str()).ok_or("markdown required")?,
+            args.get("expected_rev").and_then(|v| v.as_i64()),
+            args.get("force").and_then(|v| v.as_bool()).unwrap_or(false),
+        )?),
+        "get_analysis_status" => Ok(analysis::status(
+            core,
+            args.get("run_id").and_then(|v| v.as_i64()).ok_or("run_id required")?,
+        )?),
         _ => Err(format!("unknown tool: {name}")),
     }
 }
@@ -474,7 +573,7 @@ pub fn run_stdio(mut core: Core) {
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": "xin", "version": server_version() },
                     "instructions": format!(
-                        "Xin 本地知识库 MCP。当前工作区：{ws}。写页面优先传 blocks；更新已有页面请带 expected_rev（read_page 返回），否则可能覆盖 GUI 未保存的编辑。永久删除任务请用 delete_task（需要「全部」权限）。"
+                        "Xin 本地知识库 MCP。当前工作区：{ws}。写页面优先传 blocks；更新已有页面请带 expected_rev（read_page 返回），否则可能覆盖 GUI 未保存的编辑。永久删除任务请用 delete_task（需要「全部」权限）。项目分析流程：list_projects → scan_project → 读关键文件 → propose_modules → 等用户在 Xin 的『项目分析』页确认 → get_module_map → 逐模块 save_module_analysis → write_project_doc；绝不能自己确认模块。"
                     )
                 }))
             }

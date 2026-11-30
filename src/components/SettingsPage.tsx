@@ -1,37 +1,36 @@
 import { useEffect, useState } from "react";
 import {
+  Bot,
   Copy,
-  Eye,
-  EyeOff,
+  FolderOpen,
   Info,
   Keyboard,
   Monitor,
   Moon,
-  Pencil,
-  Plus,
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   Sun,
-  Trash2,
   X,
 } from "lucide-react";
 import { api } from "../api";
-import type { AiProvider, Config, McpStatus } from "../api";
+import type { McpStatus } from "../api";
 import { useApp } from "../store";
 import { useUpdate } from "../update";
 import { THEME_MODES, setThemeMode, useThemeState } from "../theme";
+import LocalAgents from "./LocalAgents";
+import ProjectPanel from "./ProjectPanel";
 import McpPanel from "./McpPanel";
 import { copyText } from "../clipboard";
 
-type SecKey = "general" | "models" | "keys" | "mcp" | "about";
+type SecKey = "general" | "agents" | "projects" | "keys" | "mcp" | "about";
 
 type UpdateLast = { ok: boolean; version: string; error: string | null; time: string };
 
 const SECTIONS: { key: SecKey; label: string; icon: typeof SlidersHorizontal }[] = [
   { key: "general", label: "常规", icon: SlidersHorizontal },
-  { key: "models", label: "模型", icon: Sparkles },
+  { key: "agents", label: "本地 Agent", icon: Bot },
+  { key: "projects", label: "项目", icon: FolderOpen },
   { key: "keys", label: "快捷键", icon: Keyboard },
   { key: "mcp", label: "MCP 权限", icon: ShieldCheck },
   { key: "about", label: "关于", icon: Info },
@@ -69,21 +68,13 @@ const SHORTCUTS: { title: string; items: [string, string[]][] }[] = [
   },
 ];
 
-const newId = () => "p" + Math.random().toString(36).slice(2, 9);
-
 export default function SettingsPage({ onWorkspace }: { onWorkspace: () => void }) {
   const { config, ws, wsDefault, wsMissing, set } = useApp();
   const settingsSec = useApp((s) => s.settingsSec);
-  const [cfg, setCfg] = useState<Config | null>(config);
-  const [wsPath, setWsPath] = useState(config?.workspace ?? wsDefault);
   const [msg, setMsg] = useState("");
-  const [models, setModels] = useState<string[]>([]);
   const [sec, setSec] = useState<SecKey>((settingsSec as SecKey) || "general");
   const theme = useThemeState();
-  const [showKey, setShowKey] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
-  /** 正在编辑的 provider（含新增）；null = 列表态 */
-  const [edit, setEdit] = useState<AiProvider | null>(null);
   const [appInfo, setAppInfo] = useState<{ version: string; build: string } | null>(null);
   const [lastUpdate, setLastUpdate] = useState<UpdateLast | null>(null);
   /** MCP 版本诊断：暂存副本 / 安装目录 / 运行中的进程 */
@@ -114,21 +105,7 @@ export default function SettingsPage({ onWorkspace }: { onWorkspace: () => void 
 
   const close = () => set({ view: "editor", settingsSec: null });
 
-  // 模型页有未保存改动时，Esc 不直接离开（免得手输的 key 白丢）
-  const dirtyNow = !!cfg && !!config && JSON.stringify(cfg.ai) !== JSON.stringify(config.ai);
-  const requestClose = () => {
-    if (sec === "models" && (dirtyNow || edit)) {
-      flash(edit ? "先保存或取消正在编辑的提供商" : "有未保存的改动，先保存或还原");
-      return;
-    }
-    close();
-  };
-
-  useEffect(() => {
-    setCfg(config);
-    setWsPath(config?.workspace ?? wsDefault);
-    setEdit(null);
-  }, [config, wsDefault]);
+  const requestClose = close;
 
   useEffect(() => {
     if (settingsSec) setSec(settingsSec as SecKey);
@@ -164,35 +141,31 @@ export default function SettingsPage({ onWorkspace }: { onWorkspace: () => void 
     }
   };
 
-  if (!cfg) return null;
-  const ai = cfg.ai;
-  const dirty = dirtyNow;
-  const patchAi = (p: Partial<typeof ai>) => setCfg({ ...cfg, ai: { ...ai, ...p } });
   const label = SECTIONS.find((s) => s.key === sec)!.label;
+  const currentWs = config?.workspace ?? ws ?? wsDefault;
 
-  const saveAi = async () => {
-    await api.aiSettingsSet(ai);
-    set({ config: { ...cfg, workspace: wsPath } });
-    flash("已保存");
-  };
-
-  const revertAi = () => {
-    if (config) {
-      setCfg({ ...cfg, ai: config.ai });
-      setEdit(null);
-      setModels([]);
+  const pickWorkspace = async () => {
+    setBusy("ws");
+    try {
+      const dir = await api.vaultPick();
+      if (!dir) return;
+      await api.workspaceOpen(dir);
+      const cur = useApp.getState().config;
+      set({
+        config: cur ? { ...cur, workspace: dir } : cur,
+        wsMissing: null,
+        view: "editor",
+      });
+      onWorkspace();
+    } catch (e) {
+      flash(`无法打开系统目录选择：${e}`);
+    } finally {
+      setBusy(null);
     }
   };
 
-  const openWs = async () => {
-    await api.workspaceOpen(wsPath);
-    set({ config: { ...cfg, workspace: wsPath }, wsMissing: null, view: "editor" });
-    onWorkspace();
-  };
-
   const copyPath = async () => {
-    const text = ws ?? wsPath;
-    flash((await copyText(text)) ? "路径已复制" : "复制失败，请手动选中路径");
+    flash((await copyText(currentWs)) ? "路径已复制" : "复制失败，请手动选中路径");
   };
 
   const rebuildExtCache = async () => {
@@ -207,65 +180,13 @@ export default function SettingsPage({ onWorkspace }: { onWorkspace: () => void 
     }
   };
 
-  // ---------- 模型（提供商）----------
-
-  const startAdd = () => {
-    setModels([]);
-    setShowKey(false);
-    setEdit({ id: newId(), name: "", kind: "openai", base_url: "", api_key: "", model: "" });
-  };
-
-  const startEdit = (p: AiProvider) => {
-    setModels([]);
-    setShowKey(false);
-    setEdit({ ...p });
-  };
-
-  const patchEdit = (p: Partial<AiProvider>) => edit && setEdit({ ...edit, ...p });
-
-  const commitProvider = () => {
-    if (!edit) return;
-    const p: AiProvider = {
-      ...edit,
-      name: edit.name.trim() || (edit.kind === "ollama" ? "Ollama" : "OpenAI 兼容"),
-      base_url: edit.base_url.trim(),
-      model: edit.model.trim(),
-    };
-    const exists = ai.providers.some((x) => x.id === p.id);
-    const providers = exists ? ai.providers.map((x) => (x.id === p.id ? p : x)) : [...ai.providers, p];
-    // 新增不抢默认（默认保持原来的；只有原本没有默认时才用新的）
-    patchAi({ providers, active: exists || ai.active ? ai.active : p.id });
-    setEdit(null);
-    setModels([]);
-  };
-
-  const removeProvider = (id: string) => {
-    const providers = ai.providers.filter((p) => p.id !== id);
-    patchAi({ providers, active: ai.active === id ? providers[0]?.id ?? "" : ai.active });
-    if (edit?.id === id) setEdit(null);
-  };
-
-  const probeModels = async () => {
-    if (!edit) return;
-    setBusy("models");
-    try {
-      const list = await api.aiModelsProbe(edit);
-      setModels(list);
-      flash(`拉取到 ${list.length} 个模型`);
-    } catch (e) {
-      flash(String(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-
   const general = (
     <>
       {wsMissing && (
         <div className="set-warn">
           原来的工作区不存在了：<code>{wsMissing}</code>
           <br />
-          请在下面指定目录后点「打开 / 创建」。
+          请重新选择一个本地目录。
         </div>
       )}
 
@@ -274,15 +195,12 @@ export default function SettingsPage({ onWorkspace }: { onWorkspace: () => void 
           <span>工作区</span>
         </div>
         <div className="set-row">
-          <input
-            className="set-input"
-            value={wsPath}
-            spellCheck={false}
-            onChange={(e) => setWsPath(e.target.value)}
-            aria-label="工作区目录"
-          />
-          <button className="btn-primary" onClick={openWs}>
-            打开 / 创建
+          <div className="set-path-display" title={currentWs}>
+            {currentWs}
+          </div>
+          <button className="btn-primary" onClick={() => void pickWorkspace()} disabled={busy === "ws"}>
+            <FolderOpen size={13} />
+            {busy === "ws" ? "选择中…" : "选择目录"}
           </button>
           <button className="btn-ghost" onClick={copyPath} title="复制当前工作区路径">
             <Copy size={13} />
@@ -333,168 +251,6 @@ export default function SettingsPage({ onWorkspace }: { onWorkspace: () => void 
           （PDF/Office 目前不参与全文搜索）。下次搜索会按需重新抽取。
         </p>
       </section>
-    </>
-  );
-
-  const modelsSec = (
-    <>
-      <section className="set-card">
-        <div className="set-card-head">
-          <span>模型服务</span>
-          <span className="set-card-hint">{ai.providers.length} 个</span>
-        </div>
-
-        <div className="prov-list">
-          {ai.providers.map((p) => (
-            <div key={p.id} className={"prov-row" + (p.id === ai.active ? " on" : "")}>
-              <div className="prov-main">
-                <div className="prov-title">
-                  <span className="prov-name">{p.name}</span>
-                  <span className="prov-kind">{p.kind === "ollama" ? "Ollama" : "OpenAI 兼容"}</span>
-                  {p.id === ai.active && <span className="prov-default">默认</span>}
-                </div>
-                <div className="prov-meta">
-                  <span>{p.model || "未设模型"}</span>
-                  <span className="prov-url">{p.base_url || "未填地址"}</span>
-                </div>
-              </div>
-              <div className="prov-actions">
-                {p.id !== ai.active && (
-                  <button className="btn-ghost small" onClick={() => patchAi({ active: p.id })}>
-                    设为默认
-                  </button>
-                )}
-                <button className="icon-btn" title="编辑" onClick={() => startEdit(p)}>
-                  <Pencil size={13} />
-                </button>
-                <button
-                  className="icon-btn"
-                  title={ai.providers.length > 1 ? "删除" : "至少要保留一个"}
-                  disabled={ai.providers.length <= 1}
-                  onClick={() => removeProvider(p.id)}
-                >
-                  <Trash2 size={13} />
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {!edit && (
-          <div className="set-row">
-            <button className="btn-ghost" onClick={startAdd}>
-              <Plus size={13} />
-              添加提供商
-            </button>
-          </div>
-        )}
-      </section>
-
-      {edit && (
-        <section className="set-card">
-          <div className="set-card-head">
-            <span>{ai.providers.some((x) => x.id === edit.id) ? "编辑提供商" : "新提供商"}</span>
-          </div>
-
-          <div className="seg settings-seg">
-            <button
-              className={"seg-btn" + (edit.kind === "openai" ? " on" : "")}
-              onClick={() => patchEdit({ kind: "openai" })}
-            >
-              OpenAI 兼容 / DeepSeek
-            </button>
-            <button
-              className={"seg-btn" + (edit.kind === "ollama" ? " on" : "")}
-              onClick={() => patchEdit({ kind: "ollama" })}
-            >
-              Ollama 本地
-            </button>
-          </div>
-
-          <label className="set-field">
-            <span>名称</span>
-            <input
-              value={edit.name}
-              spellCheck={false}
-              placeholder={edit.kind === "ollama" ? "本机 Ollama" : "DeepSeek"}
-              onChange={(e) => patchEdit({ name: e.target.value })}
-            />
-          </label>
-
-          <label className="set-field">
-            <span>{edit.kind === "ollama" ? "地址" : "Base URL"}</span>
-            <input
-              value={edit.base_url}
-              spellCheck={false}
-              placeholder={edit.kind === "ollama" ? "http://127.0.0.1:11434" : "https://api.deepseek.com/v1"}
-              onChange={(e) => patchEdit({ base_url: e.target.value })}
-            />
-          </label>
-
-          {edit.kind !== "ollama" && (
-            <label className="set-field">
-              <span>API Key</span>
-              <div className="set-inline">
-                <input
-                  type={showKey ? "text" : "password"}
-                  value={edit.api_key}
-                  spellCheck={false}
-                  placeholder="sk-…"
-                  onChange={(e) => patchEdit({ api_key: e.target.value })}
-                />
-                <button className="icon-btn" title={showKey ? "隐藏" : "显示"} onClick={() => setShowKey((v) => !v)}>
-                  {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
-                </button>
-              </div>
-            </label>
-          )}
-
-          <label className="set-field">
-            <span>模型</span>
-            <div className="set-inline">
-              <input
-                value={edit.model}
-                spellCheck={false}
-                placeholder={edit.kind === "ollama" ? "llama3.1" : "deepseek-chat"}
-                onChange={(e) => patchEdit({ model: e.target.value })}
-              />
-              <button className="btn-ghost" onClick={probeModels} disabled={busy === "models"}>
-                <RefreshCw size={13} />
-                {busy === "models" ? "拉取中…" : "拉取模型"}
-              </button>
-            </div>
-          </label>
-
-          {models.length > 0 && (
-            <div className="model-chips">
-              {models.slice(0, 40).map((m) => (
-                <button
-                  key={m}
-                  className={"tb-chip" + (m === edit.model ? " on" : "")}
-                  onClick={() => patchEdit({ model: m })}
-                >
-                  {m}
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="set-row">
-            <button className="btn-primary" onClick={commitProvider}>
-              {ai.providers.some((x) => x.id === edit.id) ? "保存修改" : "添加"}
-            </button>
-            <button
-              className="btn-ghost"
-              onClick={() => {
-                setEdit(null);
-                setModels([]);
-              }}
-            >
-              取消
-            </button>
-          </div>
-        </section>
-      )}
     </>
   );
 
@@ -662,22 +418,13 @@ export default function SettingsPage({ onWorkspace }: { onWorkspace: () => void 
 
         <div className="set-body">
           {sec === "general" && general}
-          {sec === "models" && modelsSec}
+          {sec === "agents" && <LocalAgents />}
+          {sec === "projects" && <ProjectPanel />}
           {sec === "keys" && keys}
           {sec === "mcp" && <McpPanel />}
           {sec === "about" && about}
         </div>
 
-        {/* 页脚高度固定：只有模型页才显示保存/还原，避免切换分区时内容上下跳 */}
-        <footer className={"set-foot" + (sec === "models" && !edit ? "" : " is-empty")}>
-          <span className="set-foot-hint">{dirty ? "有未保存的改动" : "改动已保存到本机"}</span>
-          <button className="btn-ghost" onClick={revertAi} disabled={!dirty}>
-            还原
-          </button>
-          <button className="btn-primary" onClick={saveAi} disabled={!dirty}>
-            保存
-          </button>
-        </footer>
       </section>
 
       {msg && <div className="set-toast">{msg}</div>}
