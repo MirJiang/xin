@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCircle2, FolderOpen, FolderPlus, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { FolderOpen, FolderPlus, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import type { AnalysisRun, Project } from "../api";
 import { confirmDialog } from "../confirm";
 
 const STATUS_LABEL: Record<string, string> = {
-  pending_review: "待确认",
   running: "分析中",
   done: "已完成",
 };
@@ -15,7 +14,11 @@ const baseName = (p: string) => {
   return s.split(/[\\/]/).pop() || s;
 };
 
-/** 设置 → 项目：只列项目；添加项目用弹窗，一个项目可加多个目录；待确认模块也在弹窗里确认。 */export default function ProjectPanel() {
+/**
+ * 设置 → 项目：只列项目和它们的分析进度。
+ * 模块范围的确认在 AI 对话里用正常问答做，这里不再显示待确认数据。
+ */
+export default function ProjectPanel() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [runs, setRuns] = useState<Record<number, AnalysisRun | null>>({});
   const [busy, setBusy] = useState(false);
@@ -25,11 +28,6 @@ const baseName = (p: string) => {
   const [name, setName] = useState("");
   const [roots, setRoots] = useState<string[]>([]);
   const [addErr, setAddErr] = useState("");
-
-  const [confirmProject, setConfirmProject] = useState<Project | null>(null);
-  const [confirmRun, setConfirmRun] = useState<AnalysisRun | null>(null);
-  const [edits, setEdits] = useState<Record<string, { include: boolean; name: string }>>({});
-  const [confirmErr, setConfirmErr] = useState("");
   const busyRef = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -62,19 +60,15 @@ const baseName = (p: string) => {
 
   // 弹窗里的 Esc 不要冒泡到设置页的 Esc（否则整个设置会关掉）
   useEffect(() => {
-    if (!adding && !confirmRun) return;
+    if (!adding) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.stopPropagation();
-      if (adding) setAdding(false);
-      else {
-        setConfirmRun(null);
-        setConfirmProject(null);
-      }
+      setAdding(false);
     };
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
-  }, [adding, confirmRun]);
+  }, [adding]);
 
   const openAdd = () => {
     setName("");
@@ -120,51 +114,6 @@ const baseName = (p: string) => {
     }
   };
 
-  const openConfirm = async (p: Project) => {
-    setConfirmProject(p);
-    setConfirmRun(null);
-    setConfirmErr("");
-    try {
-      const r = await api.analysisLatestRun(p.id);
-      if (!r || r.status !== "pending_review") {
-        setConfirmErr("这个项目当前没有待确认的模块");
-        return;
-      }
-      const e: Record<string, { include: boolean; name: string }> = {};
-      for (const m of r.modules) e[m.key] = { include: m.status !== "excluded", name: m.name };
-      setEdits(e);
-      setConfirmRun(r);
-    } catch (e) {
-      setConfirmErr(String(e));
-    }
-  };
-
-  const confirmModules = async () => {
-    if (!confirmRun || confirmRun.status !== "pending_review") return;
-    const list = confirmRun.modules.map((m) => ({
-      key: m.key,
-      name: edits[m.key]?.name ?? m.name,
-      include: edits[m.key]?.include ?? true,
-    }));
-    if (!list.some((m) => m.include)) {
-      setConfirmErr("至少保留一个模块");
-      return;
-    }
-    setBusy(true);
-    setConfirmErr("");
-    try {
-      await api.analysisConfirmModules(confirmRun.id, list);
-      setConfirmRun(null);
-      setConfirmProject(null);
-      await refresh();
-      setMsg("模块范围已确认，可以回到 agent 让它继续");
-    } catch (e) {
-      setConfirmErr(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <>
       <section className="set-card">
@@ -189,10 +138,8 @@ const baseName = (p: string) => {
           )}
           {projects.map((p) => {
             const r = runs[p.id];
-            const pending = r?.status === "pending_review";
-            const pendingCount = r
-              ? r.modules.filter((m) => m.status !== "excluded").length
-              : 0;
+            // 待确认的提案只出现在 AI 对话里，这里不显示，也不提供确认入口
+            const label = r && r.status !== "pending_review" ? STATUS_LABEL[r.status] ?? r.status : null;
             return (
               <div className="project-row" key={p.id}>
                 <span className="project-name">{p.name}</span>
@@ -200,19 +147,7 @@ const baseName = (p: string) => {
                 <span className="project-path" title={p.roots.join("\n")}>
                   {p.roots.length ? p.roots.map(baseName).join(" · ") : "无源码目录"}
                 </span>
-                {r && (
-                  <span className={"agent-chip" + (pending ? " warn" : "")}>
-                    {STATUS_LABEL[r.status] ?? r.status}
-                  </span>
-                )}
-                {pending && (
-                  <button
-                    className="btn-ghost small"
-                    onClick={() => void openConfirm(p)}
-                  >
-                    <CheckCircle2 size={13} /> 确认 {pendingCount}
-                  </button>
-                )}
+                {label && <span className="agent-chip">{label}</span>}
                 <button
                   className="icon-btn project-del"
                   title="移除项目"
@@ -225,6 +160,12 @@ const baseName = (p: string) => {
             );
           })}
         </div>
+        {projects.length > 0 && (
+          <p className="set-note">
+            模块范围在 AI 对话里用正常问答确认（agent 发提案后，直接说哪里要合并/拆开/改名/去掉，agent 重新提案；同意后它自己继续），
+            这里只显示「分析中 / 已完成」。
+          </p>
+        )}
         {msg && <div className="set-card-hint agent-msg">{msg}</div>}
       </section>
 
@@ -290,104 +231,6 @@ const baseName = (p: string) => {
                 {busy ? "创建中…" : "创建项目"}
               </button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {(confirmProject || confirmRun) && (
-        <div
-          className="confirm-mask"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) {
-              setConfirmRun(null);
-              setConfirmProject(null);
-            }
-          }}
-        >
-          <div className="confirm-card project-modal">
-            <div className="project-modal-head">
-              <h3>确认「{confirmProject?.name}」的模块</h3>
-              <button
-                className="icon-btn"
-                title="关闭"
-                onClick={() => {
-                  setConfirmRun(null);
-                  setConfirmProject(null);
-                }}
-              >
-                <X size={15} />
-              </button>
-            </div>
-
-            {!confirmRun && <div className="muted small">正在读取待确认模块…</div>}
-            {confirmErr && <div className="project-modal-err">{confirmErr}</div>}
-
-            {confirmRun && (
-              <>
-                <div className="project-confirm-head">
-                  <span className="muted small">勾选要分析的模块，可改名；确认后 agent 才能继续。</span>
-                  <button
-                    className="btn-ghost small"
-                    onClick={() => {
-                      const all = confirmRun.modules.every(
-                        (m) => edits[m.key]?.include ?? m.status !== "excluded",
-                      );
-                      setEdits(
-                        Object.fromEntries(
-                          confirmRun.modules.map((m) => [
-                            m.key,
-                            { include: !all, name: edits[m.key]?.name ?? m.name },
-                          ]),
-                        ),
-                      );
-                    }}
-                  >
-                    全选 / 反选
-                  </button>
-                </div>
-                <div className="project-modules">
-                  {confirmRun.modules.map((m) => {
-                    const e = edits[m.key] ?? { include: true, name: m.name };
-                    return (
-                      <div className={"project-module" + (e.include ? "" : " off")} key={m.key}>
-                        <input
-                          type="checkbox"
-                          checked={e.include}
-                          onChange={(ev) =>
-                            setEdits({ ...edits, [m.key]: { ...e, include: ev.target.checked } })
-                          }
-                        />
-                        <input
-                          className="project-module-name"
-                          value={e.name}
-                          onChange={(ev) =>
-                            setEdits({ ...edits, [m.key]: { ...e, name: ev.target.value } })
-                          }
-                        />
-                        <span className="agent-chip">{m.file_count} 文件</span>
-                        <span className="muted small project-module-path" title={m.paths.join("\n")}>
-                          {m.paths.join(", ")}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-                <div className="confirm-actions">
-                  <button
-                    className="btn-ghost"
-                    onClick={() => {
-                      setConfirmRun(null);
-                      setConfirmProject(null);
-                    }}
-                  >
-                    取消
-                  </button>
-                  <button className="btn-primary" onClick={() => void confirmModules()} disabled={busy}>
-                    <CheckCircle2 size={14} /> 确认范围
-                  </button>
-                </div>
-              </>
-            )}
           </div>
         </div>
       )}

@@ -1,5 +1,6 @@
 //! xin-core: storage, database domain, search, markdown, AI transport, and the MCP server.
 //! Shared by the desktop shell (`xin`) and the standalone MCP binary (`xin-mcp`).
+pub mod agent_mcp;
 pub mod analysis;
 pub mod assets;
 pub mod core;

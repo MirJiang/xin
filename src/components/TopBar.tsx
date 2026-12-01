@@ -51,14 +51,72 @@ export default function TopBar({
         ? "待重启"
         : (updateInfo?.latest ?? "");
 
-  // 无边框窗口：拖动由 data-tauri-drag-region 负责，双击标题区切换最大化
+  // 无边框窗口：拖动见下面的自绘拖动，双击标题区切换最大化
   const onHeaderDoubleClick = (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest("button, input, .dd, .page-icon")) return;
+    if ((e.target as HTMLElement).closest("button, input, .dd, .page-icon, [role='tab']")) return;
     void getCurrentWindow().toggleMaximize();
   };
 
+  /**
+   * 拖动兜底：不依赖 Tauri 的 drag.js 判定，直接调窗口拖动。
+   * - 按下后等指针移动几像素再开始，避免单击页签空白就进系统移动循环；
+   * - 最大化时先还原再拖（无边框窗口最大化状态下直接拖不会还原）；
+   * - 页签/按钮/输入框/弹层自己处理点击，不抢它们的 mousedown；
+   * - capture 阶段拦掉 drag.js，避免两次 startDragging（第二次会被 tao 的 dragging 标记吞掉）。
+   */
+  const onHeaderMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    const t = e.target as HTMLElement;
+    if (
+      t.closest(
+        "button, input, textarea, select, a, [role='tab'], [contenteditable='true'], .emoji-mask, .emoji-pop, .dd, .page-icon",
+      )
+    ) {
+      return;
+    }
+    // 双击最大化交给 onDoubleClick；拦掉 drag.js，否则它会再 toggle 一次、两次互相抵消
+    if (e.detail === 2) {
+      e.stopPropagation();
+      return;
+    }
+    if (e.detail !== 1) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const win = getCurrentWindow();
+    const sx = e.clientX;
+    const sy = e.clientY;
+    let started = false;
+    const cleanup = () => {
+      document.removeEventListener("mousemove", onMove, true);
+      document.removeEventListener("mouseup", onUp, true);
+    };
+    const onMove = (ev: MouseEvent) => {
+      if (started) return;
+      if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) < 4) return;
+      started = true;
+      cleanup();
+      void win
+        .isMaximized()
+        .then(async (max) => {
+          if (max) await win.unmaximize();
+          await win.startDragging();
+        })
+        .catch(() => {
+          /* 浏览器预览里没有 Tauri 窗口 */
+        });
+    };
+    const onUp = () => cleanup();
+    document.addEventListener("mousemove", onMove, true);
+    document.addEventListener("mouseup", onUp, true);
+  };
+
   return (
-    <header className="topbar" data-tauri-drag-region onDoubleClick={onHeaderDoubleClick}>
+    <header
+      className="topbar"
+      data-tauri-drag-region
+      onMouseDownCapture={onHeaderMouseDown}
+      onDoubleClick={onHeaderDoubleClick}
+    >
       {/* 页签占据了原来面包屑的位置；空白处仍可拖动窗口 */}
       <div className="topbar-tabs" data-tauri-drag-region>
         {children}

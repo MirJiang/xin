@@ -1,6 +1,6 @@
 ---
 name: xin-project-analysis
-description: Analyze a registered project through Xin's MCP tools: scan candidate modules, propose a business module map, wait for the human to confirm it in Xin, then analyze each confirmed module with file:line evidence and write the docs into Xin. Use when the user asks to analyze a project's business logic and the `xin` MCP server is available.
+description: Analyze a registered project through Xin's MCP tools: scan candidate modules, propose a business module map, agree on it with the user in normal conversation (calling confirm_modules only after explicit approval), then analyze each confirmed module with file:line evidence and write the docs into Xin. Use when the user asks to analyze a project's business logic and the `xin` MCP server is available.
 ---
 
 # Xin 项目分析
@@ -10,7 +10,7 @@ description: Analyze a registered project through Xin's MCP tools: scan candidat
 ## 前置检查
 
 1. 调 `list_projects`，确认目标项目已经登记（有 id / roots / folder）。
-2. 如果项目不存在：告诉用户到 **Xin → 设置 → 项目分析 → 添加项目** 登记源码目录，等他做完再继续。
+2. 如果项目不存在：告诉用户到 **Xin → 设置 → 项目** 登记源码目录，等他做完再继续。
 3. 如果 Xin 的 MCP 权限不够写：让用户到 **设置 → MCP 权限** 切到「读写」或「全部」，并确认 `scan_project` / `propose_modules` / `save_module_analysis` / `write_project_doc` 开启。
 
 ## 流程
@@ -28,24 +28,28 @@ description: Analyze a registered project through Xin's MCP tools: scan candidat
 - 先读 README、构建文件、入口文件（main/index/app/routes/controllers）、SQL/迁移，再读候选目录里的关键文件。
 - 归并成 **业务能力**，不要按 controller/service/mapper 这种技术分层拆。
 - 目标 8~15 个模块；单个模块文件数超过 80 就先拆。
-- 每个模块给：`key`（稳定短横线命名）、`name`（业务名）、`description`、`paths`（项目内相对目录/文件数组）、`confidence`。
+- 每个模块给：`key`（稳定短横线命名）、`name`（**中文业务名**，如「登录鉴权」「订单创建」）、`description`、`paths`（项目内相对目录/文件数组）、`confidence`。
 
 调 `propose_modules(run_id, modules)`。
 
-### 3. 停下来等人工确认
+### 3. 在对话里和用户确认（正常问答，不搞表格）
 
-- `propose_modules` 会返回 `status: "pending_review"`。
-- **停止当前回合**，告诉用户：
-
-  > 我提议了 N 个模块。请到 Xin → 设置 → 项目分析 → 选中这个项目，勾选/改名后点「确认范围」，确认后回复我「继续」。
-
-- 不要自己调确认；确认只能由 Xin GUI 完成。
+- `propose_modules` 会返回 `status: "pending_review"`。把模块清单直接用文字/列表发在对话里（key、业务名、路径、文件数尽量给），问用户「这样分可以吗？要合并/拆开/改名/去掉哪个？」。
+- 用户提出调整就按他的意见改 `modules` 再调一次 `propose_modules` 覆盖提案（pending 状态下可以重复提案），直到用户满意。
+- **用户明确同意后**（例如「可以」「就这样」「开始吧」），调用 `confirm_modules(run_id, modules)`：
+  - `modules` 只传用户改过的项（`key` + `include`/`name`），没提到的默认保留；
+  - 调用前把最终清单再发一遍给用户看，确认他真的同意了；
+  - 不要自己擅自确认，也不要在用户没表态时调用；
+  - 如果 run 已经是 `running`，说明用户直接点了 Xin 对话里的「待确认模块」卡片，**不要重复确认**，直接 `get_module_map` 继续。
+- 不要提示用户去 Xin 的项目页确认；项目页不展示待确认数据，确认就在当前对话里完成。
+- Xin 的对话里会显示一个**可选的「待确认模块」卡片**（默认收起，不点完全不影响聊天）：用户也可能懒得打字，直接点卡片确认；那是同一个确认动作，之后 run 变 `running`，你不要重复确认。
+- 已经 `confirm_modules` 之后又要改范围：不能直接改这个 run，按用户要求 `scan_project(force: true)` 开新 run，重新走提案/确认（文档会按 doc_key 幂等更新）。
 
 ### 4. 继续前检查
 
 调 `get_module_map(run_id)`：
 
-- `review_required: true` / `status: "pending_review"`：用户还没确认，停下来等。
+- `review_required: true` / `status: "pending_review"`：用户还没同意，回到第 3 步继续在对话里对齐。
 - `status: "running"`：只处理 `status == "confirmed"` 的模块；`excluded` 跳过。
 
 ### 5. 逐模块分析
@@ -109,7 +113,7 @@ Markdown 以 `# 标题` 开头；Xin 会写到项目文档目录的对应子目�
 
 ## 不要做
 
-- 不要自己确认模块；不要绕过 `pending_review` 写文档。
+- 不要在用户明确同意前调用 `confirm_modules`；不要绕过 `pending_review` 写文档。
 - 不要修改源码（Xin 的权限默认也会拦 Edit/Write/Bash）。
 - 不要把整个仓库塞进上下文；按模块读，用 `Grep`/`Glob` 找引用。
 - 不要在文档里写没有证据的业务规则；低置信度放 `open_questions`。

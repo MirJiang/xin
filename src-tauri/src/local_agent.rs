@@ -142,7 +142,7 @@ fn candidate_names() -> Vec<&'static str> {
     names
 }
 
-const SYSTEM_PROMPT: &str = "你在 Xin 桌面应用中运行。你有 xin MCP 工具（读页面、写文档、项目分析）；需要人工确认的步骤会提示用户去 Xin 的『项目』页操作。回答用中文，动作前先说一句要做什么。如果用户让你分析项目：先 list_projects / scan_project，读关键文件后用 propose_modules 提交业务模块，然后停下让用户去 Xin 确认，不要自己确认；确认后再逐模块 save_module_analysis 并写文档。";
+const SYSTEM_PROMPT: &str = "你在 Xin 桌面应用中运行。你有 xin MCP 工具（读页面、写文档、项目分析）。回答用中文，动作前先说一句要做什么。如果用户让你分析项目：先 list_projects / scan_project，读关键文件后用 propose_modules 提交业务模块（模块名用中文业务名），把模块清单直接发在对话里并问用户要不要调整（用户说要改，就按他的意见再 propose_modules 覆盖）；用户明确同意后调用 confirm_modules 确认（如果 run 已经是 running，说明用户点过 Xin 对话里的确认卡片，别再确认），再逐模块 save_module_analysis 并写文档。不要自己确认模块，也不要让用户去项目页确认。";
 
 fn now() -> i64 {
     SystemTime::now()
@@ -273,7 +273,7 @@ fn resolve_real(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn command_for(path: &Path) -> Command {
+pub(crate) fn command_for(path: &Path) -> Command {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -295,13 +295,13 @@ fn command_for(path: &Path) -> Command {
 }
 
 #[cfg(windows)]
-fn quiet(cmd: &mut Command) {
+pub(crate) fn quiet(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
 #[cfg(not(windows))]
-fn quiet(_cmd: &mut Command) {}
+pub(crate) fn quiet(_cmd: &mut Command) {}
 
 fn version_of(path: &Path) -> Option<String> {
     let (tx, rx) = mpsc::channel();
@@ -527,7 +527,10 @@ fn tool_detail(input: &Value) -> String {
 struct ParseState {
     session: String,
     text: String,
+    /// 收到过流式 thinking_delta：后面的 assistant 整段就不要再重复一遍
     partial: bool,
+    /// 收到过流式思考增量（thinking_delta），整段 thinking 块不再重复
+    thinking_partial: bool,
     done: bool,
     cost: f64,
     usage: Value,
@@ -556,16 +559,30 @@ fn parse_claude_line(line: &str, st: &mut ParseState) -> Vec<Event> {
             let e = &v["event"];
             if e.get("type").and_then(|x| x.as_str()) == Some("content_block_delta") {
                 let d = &e["delta"];
-                if d.get("type").and_then(|x| x.as_str()) == Some("text_delta") {
-                    if let Some(t) = d.get("text").and_then(|x| x.as_str()) {
-                        if !t.is_empty() {
-                            st.partial = true;
-                            st.text.push_str(t);
-                            let mut out = Event::new("delta");
-                            out.text = t.to_string();
-                            ev.push(out);
+                match d.get("type").and_then(|x| x.as_str()).unwrap_or("") {
+                    "text_delta" => {
+                        if let Some(t) = d.get("text").and_then(|x| x.as_str()) {
+                            if !t.is_empty() {
+                                st.partial = true;
+                                st.text.push_str(t);
+                                let mut out = Event::new("delta");
+                                out.text = t.to_string();
+                                ev.push(out);
+                            }
                         }
                     }
+                    // 扩展思考：Claude 用 thinking_delta 流式吐思考内容
+                    "thinking_delta" => {
+                        if let Some(t) = d.get("thinking").and_then(|x| x.as_str()) {
+                            if !t.is_empty() {
+                                st.thinking_partial = true;
+                                let mut out = Event::new("thinking");
+                                out.text = t.to_string();
+                                ev.push(out);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -573,6 +590,17 @@ fn parse_claude_line(line: &str, st: &mut ParseState) -> Vec<Event> {
             if let Some(items) = v["message"]["content"].as_array() {
                 for item in items {
                     match item.get("type").and_then(|x| x.as_str()).unwrap_or("") {
+                        "thinking" => {
+                            if !st.thinking_partial {
+                                if let Some(t) = item.get("thinking").and_then(|x| x.as_str()) {
+                                    if !t.is_empty() {
+                                        let mut out = Event::new("thinking");
+                                        out.text = t.to_string();
+                                        ev.push(out);
+                                    }
+                                }
+                            }
+                        }
                         "text" => {
                             if !st.partial {
                                 if let Some(t) = item.get("text").and_then(|x| x.as_str()) {
@@ -600,6 +628,7 @@ fn parse_claude_line(line: &str, st: &mut ParseState) -> Vec<Event> {
                 }
             }
             st.partial = false;
+            st.thinking_partial = false;
         }
         "result" => {
             if let Some(c) = v.get("total_cost_usd").and_then(|x| x.as_f64()) {
@@ -686,6 +715,16 @@ fn parse_opencode_line(line: &str, st: &mut ParseState) -> Vec<Event> {
                 .unwrap_or_default();
             ev.push(out);
         }
+        // 部分模型的推理内容以 reasoning part 输出；有就显示，没有不影响正常回答
+        "reasoning" => {
+            if let Some(t) = part.get("text").and_then(|x| x.as_str()) {
+                if !t.is_empty() {
+                    let mut out = Event::new("thinking");
+                    out.text = t.to_string();
+                    ev.push(out);
+                }
+            }
+        }
         "step_finish" => {
             if let Some(c) = part.get("cost").and_then(|x| x.as_f64()) {
                 st.cost = c;
@@ -756,6 +795,14 @@ fn parse_codex_line(line: &str, st: &mut ParseState) -> Vec<Event> {
             let item = &v["item"];
             let kind = item.get("type").and_then(|x| x.as_str()).unwrap_or("");
             match kind {
+                "reasoning" | "thinking" => {
+                    let t = text_value(item.get("text").unwrap_or(&Value::Null));
+                    if !t.is_empty() {
+                        let mut out = Event::new("thinking");
+                        out.text = t;
+                        ev.push(out);
+                    }
+                }
                 "agent_message" | "assistant_message" | "text" => {
                     let t = text_value(item.get("text").unwrap_or(&Value::Null));
                     if !t.is_empty() {
@@ -1471,6 +1518,37 @@ mod tests {
         };
         let m = models_for(&a).unwrap();
         assert!(m.iter().any(|x| x == "sonnet"));
+    }
+
+    #[test]
+    fn claude_wire_parses_streamed_thinking_once() {
+        let mut st = ParseState::default();
+        let delta = r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"先看目录"}}}"#;
+        let ev = parse_claude_line(delta, &mut st);
+        assert_eq!(ev[0].kind, "thinking");
+        assert_eq!(ev[0].text, "先看目录");
+        // 流式增量已经给过，assistant 整段里的 thinking 块不能再重复一遍
+        let full = r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"先看目录"}]}}"#;
+        assert!(parse_claude_line(full, &mut st).iter().all(|e| e.kind != "thinking"));
+        // 没有流式增量（旧版 CLI）时，整段 thinking 必须显示
+        let mut fresh = ParseState::default();
+        let ev = parse_claude_line(full, &mut fresh);
+        assert_eq!(ev[0].kind, "thinking");
+        assert_eq!(ev[0].text, "先看目录");
+    }
+
+    #[test]
+    fn opencode_and_codex_map_reasoning_parts() {
+        let mut st = ParseState::default();
+        let line = r#"{"type":"reasoning","sessionID":"s","part":{"type":"reasoning","text":"想一想"}}"#;
+        let ev = parse_opencode_line(line, &mut st);
+        assert_eq!(ev[0].kind, "thinking");
+        assert_eq!(ev[0].text, "想一想");
+        let mut st2 = ParseState::default();
+        let codex = r#"{"type":"item.completed","thread_id":"t","item":{"type":"reasoning","text":[{"type":"text","text":"推理中"}]}}"#;
+        let ev = parse_codex_line(codex, &mut st2);
+        assert_eq!(ev[0].kind, "thinking");
+        assert_eq!(ev[0].text, "推理中");
     }
 }
 

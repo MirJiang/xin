@@ -307,8 +307,150 @@ fn module_key(rel: &str) -> String {
     parts[start..end].join("/")
 }
 
+/// 自动生成的模块名（来自目录名）翻成中文，翻不出来再退回原来的英文写法。
+fn translate_word(w: &str) -> Option<&'static str> {
+    Some(match w {
+        "auth" | "authentication" | "authorize" | "authorization" | "login" | "signin" => "登录鉴权",
+        "user" | "users" => "用户",
+        "account" | "accounts" => "账号",
+        "member" | "members" => "成员",
+        "order" | "orders" => "订单",
+        "billing" | "bill" | "bills" => "计费",
+        "invoice" | "invoices" => "发票",
+        "payment" | "payments" | "pay" => "支付",
+        "cart" | "shopping" => "购物车",
+        "product" | "products" | "goods" | "item" | "items" | "sku" => "商品",
+        "inventory" | "stock" => "库存",
+        "warehouse" => "仓储",
+        "customer" | "customers" | "client" | "clients" => "客户",
+        "supplier" | "suppliers" | "vendor" | "vendors" => "供应商",
+        "contract" | "contracts" => "合同",
+        "finance" | "financial" => "财务",
+        "settlement" => "结算",
+        "refund" | "refunds" => "退款",
+        "report" | "reports" => "报表",
+        "statistics" | "stats" => "统计",
+        "analysis" => "分析",
+        "dashboard" => "看板",
+        "admin" => "后台",
+        "manage" | "management" => "管理",
+        "permission" | "permissions" => "权限",
+        "role" | "roles" => "角色",
+        "file" | "files" => "文件",
+        "upload" | "uploads" => "上传",
+        "download" | "downloads" => "下载",
+        "storage" => "存储",
+        "search" | "query" => "搜索",
+        "notice" | "notices" | "notification" | "notifications" => "通知",
+        "message" | "messages" => "消息",
+        "chat" => "会话",
+        "task" | "tasks" | "job" | "jobs" => "任务",
+        "schedule" | "scheduler" => "调度",
+        "project" | "projects" => "项目",
+        "log" | "logs" | "logging" => "日志",
+        "monitor" | "monitoring" => "监控",
+        "config" | "configs" | "configuration" | "settings" => "配置",
+        "common" | "shared" => "公共",
+        "util" | "utils" | "helper" | "helpers" => "工具",
+        "core" => "核心",
+        "api" | "apis" => "接口",
+        "route" | "routes" | "router" | "routers" => "路由",
+        "controller" | "controllers" => "控制器",
+        "handler" | "handlers" => "处理器",
+        "service" | "services" => "服务",
+        "model" | "models" => "模型",
+        "entity" | "entities" => "实体",
+        "domain" => "领域",
+        "db" | "database" | "databases" => "数据库",
+        "dao" | "mapper" | "mappers" | "repository" | "repositories" => "数据访问",
+        "web" | "webapp" | "frontend" | "front" => "前端",
+        "backend" | "server" => "后端",
+        "ui" => "界面",
+        "view" | "views" | "page" | "pages" => "页面",
+        "lib" | "libs" => "库",
+        "module" | "modules" => "模块",
+        "test" | "tests" | "spec" | "specs" => "测试",
+        "delivery" => "配送",
+        "logistics" => "物流",
+        "ship" | "shipping" => "运输",
+        "workflow" => "流程",
+        "process" | "processes" => "流程",
+        "audit" => "审计",
+        "review" => "评审",
+        "approval" | "approvals" => "审批",
+        "center" => "中心",
+        "profile" => "资料",
+        "info" => "信息",
+        "data" => "数据",
+        "list" => "列表",
+        "detail" => "详情",
+        "export" => "导出",
+        "import" => "导入",
+        "gateway" => "网关",
+        "proxy" => "代理",
+        "cache" => "缓存",
+        "queue" => "队列",
+        "doc" | "docs" | "document" | "documents" => "文档",
+        "demo" | "example" | "examples" | "sample" | "samples" => "示例",
+        "app" => "应用",
+        "main" => "主程序",
+        _ => return None,
+    })
+}
+
+/// `order-service` / `userCenter` → ["order","service"] / ["user","center"]
+fn split_words(seg: &str) -> Vec<String> {
+    let chars: Vec<char> = seg.chars().collect();
+    let mut words: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut prev_lower = false;
+    let mut prev_upper = false;
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '-' || c == '_' || c == ' ' || c == '.' {
+            if !cur.is_empty() {
+                words.push(cur.to_lowercase());
+                cur.clear();
+            }
+            prev_lower = false;
+            prev_upper = false;
+            continue;
+        }
+        if c.is_uppercase() {
+            let next_lower = chars.get(i + 1).map(|n| n.is_lowercase()).unwrap_or(false);
+            if !cur.is_empty() && (prev_lower || (prev_upper && next_lower)) {
+                words.push(cur.to_lowercase());
+                cur.clear();
+            }
+        }
+        cur.push(c);
+        prev_lower = c.is_lowercase() || c.is_ascii_digit();
+        prev_upper = c.is_uppercase();
+    }
+    if !cur.is_empty() {
+        words.push(cur.to_lowercase());
+    }
+    words
+}
+
 fn pretty_name(key: &str) -> String {
     let last = key.rsplit('/').next().unwrap_or(key);
+    let words = split_words(last);
+    if !words.is_empty() {
+        let mut zh = String::new();
+        let mut all = true;
+        for w in &words {
+            match translate_word(w) {
+                Some(t) => zh.push_str(t),
+                None => {
+                    all = false;
+                    break;
+                }
+            }
+        }
+        if all && !zh.is_empty() {
+            return zh;
+        }
+    }
     let s = last.replace(['-', '_'], " ");
     let mut chars = s.chars();
     match chars.next() {
@@ -400,6 +542,12 @@ pub fn scan_project(core: &Core, project_id: i64, force: bool) -> Result<Value, 
     }
     let excludes = row_str(&project, "excludes");
     let t = now();
+    // 同一个项目重新扫描：旧提案直接作废，避免出现多张重复的「待确认」卡片
+    db.execute(
+        "UPDATE analysis_run SET status='superseded',updated=?1,note='被新的扫描提案取代' WHERE project_id=?2 AND status='pending_review'",
+        params![t, project_id],
+    )
+    .map_err(|e| e.to_string())?;
     db.execute(
         "INSERT INTO analysis_run(project_id,stage,status,created,updated) VALUES(?1,'module_review','pending_review',?2,?2)",
         params![project_id, t],
@@ -529,6 +677,42 @@ pub fn latest_run(core: &Core, project_id: i64) -> Result<Option<Value>, String>
     id.map(|id| get_run(core, id)).transpose()
 }
 
+/// 某个对话会话下的待确认提案。卡片只属于发起它的那个会话：
+/// 新会话/别的会话都看不到，重新打开原会话还能看到。
+pub fn pending_runs(core: &Core, chat_session_id: i64) -> Result<Vec<Value>, String> {
+    let ids: Vec<i64> = {
+        let db = core.db()?;
+        let mut st = db
+            .prepare(
+                "SELECT r.id FROM analysis_run r
+                 WHERE r.status='pending_review' AND r.chat_session_id=?1
+                   AND r.id=(SELECT MAX(r2.id) FROM analysis_run r2
+                             WHERE r2.project_id=r.project_id AND r2.status='pending_review')
+                 ORDER BY r.updated DESC, r.id DESC LIMIT 20",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map([chat_session_id], |r| r.get::<_, i64>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+    };
+    ids.into_iter().map(|id| get_run(core, id)).collect()
+}
+
+/// 把本轮对话里刚更新过的 pending 提案归到当前会话（agent 调了 scan/propose 之后）。
+/// `since` 是这一轮开始的时间（秒）；只抢这一轮之后更新过的 pending run，
+/// 避免把别的会话正在确认的提案抢走。
+pub fn claim_runs(core: &Core, chat_session_id: i64, since: i64) -> Result<usize, String> {
+    let db = core.db()?;
+    let n = db
+        .execute(
+            "UPDATE analysis_run SET chat_session_id=?1 WHERE status='pending_review' AND updated>=?2",
+            params![chat_session_id, since],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(n)
+}
+
 fn normalize_rel(p: &str) -> Result<String, String> {
     let p = p.replace('\\', "/");
     if p.starts_with('/') || p.contains(':') {
@@ -637,7 +821,40 @@ pub fn propose_modules(core: &Core, run_id: i64, modules: &Value) -> Result<Valu
         params![t, format!("等待人工确认 {} 个模块", arr.len()), run_id],
     )
     .map_err(|e| e.to_string())?;
+    // 同一项目只保留一份有效提案：旧 run（比如扫了两次留下的）标成 superseded
+    db.execute(
+        "UPDATE analysis_run SET status='superseded',updated=?1,note='被更新的模块提案取代' WHERE project_id=?2 AND status='pending_review' AND id<>?3",
+        params![t, project_id, run_id],
+    )
+    .map_err(|e| e.to_string())?;
     get_run(core, run_id)
+}
+
+/// 对话里确认模块范围：以当前提案为底，只应用用户改过的项。
+/// `overrides` 里没提到的模块默认保留（include=true），这样用户在对话里说
+/// 「把 xx 去掉」时，agent 只传这一条就够了，不用把整张表重新列一遍。
+pub fn confirm_from_overrides(core: &Core, run_id: i64, overrides: &Value) -> Result<Value, String> {
+    let run = get_run(core, run_id)?;
+    let mut list: Vec<Value> = Vec::new();
+    for m in run["modules"].as_array().cloned().unwrap_or_default() {
+        let key = row_str(&m, "key");
+        let mut include = true;
+        let mut name = row_str(&m, "name");
+        if let Some(arr) = overrides.as_array() {
+            if let Some(o) = arr.iter().find(|o| row_str(o, "key") == key) {
+                include = o.get("include").and_then(|v| v.as_bool()).unwrap_or(true);
+                let n = row_str(o, "name");
+                if !n.trim().is_empty() {
+                    name = n;
+                }
+            }
+        }
+        list.push(json!({ "key": key, "name": name, "include": include }));
+    }
+    if list.is_empty() {
+        return Err("这个 run 还没有模块提案".into());
+    }
+    confirm_modules(core, run_id, &json!(list))
 }
 
 pub fn confirm_modules(core: &Core, run_id: i64, modules: &Value) -> Result<Value, String> {
@@ -1109,12 +1326,36 @@ pub fn status(core: &Core, run_id: i64) -> Result<Value, String> {
         "modules_analyzed": analyzed,
         "docs": docs,
         "warnings": warnings,
-        "next": if run["status"] == "pending_review" {
-            "等待用户在 Xin 的项目分析页确认模块范围"
+        "next": if run["status"] == "superseded" {
+            "这个提案已被更新的扫描/提案取代；重新 list_projects → scan_project 再开始"
+        } else if run["status"] == "pending_review" {
+            "等待用户在对话里确认模块范围；用户明确同意后调用 confirm_modules，再继续分析"
         } else if analyzed < total {
             "继续逐模块调用 save_module_analysis"
         } else {
             "模块已完成；可写总览/业务流/术语，或调用 get_analysis_status 检查覆盖率"
         }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_module_names_are_chinese() {
+        assert_eq!(pretty_name("auth"), "登录鉴权");
+        assert_eq!(pretty_name("orders"), "订单");
+        assert_eq!(pretty_name("billing"), "计费");
+        assert_eq!(pretty_name("src/payment"), "支付");
+        // kebab / snake / camel 组合也能翻
+        assert_eq!(pretty_name("order-service"), "订单服务");
+        assert_eq!(pretty_name("user_center"), "用户中心");
+        assert_eq!(pretty_name("userCenter"), "用户中心");
+        // 翻不出来就保留原来的英文写法，不硬造
+        assert_eq!(pretty_name("foo-bar"), "Foo bar");
+        assert_eq!(pretty_name("xyz"), "Xyz");
+        // 空 key 的兜底不变
+        assert_eq!(pretty_name("root"), "Root");
+    }
 }

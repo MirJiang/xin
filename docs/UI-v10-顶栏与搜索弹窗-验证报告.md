@@ -124,3 +124,30 @@
 
 另外验证：页签条空白处双击仍然只切换一次最大化（1296×869 → 2576×1408）；
 用真实鼠标点击页签标题仍能正常切换页面（不是拖动）。
+
+## 10. 追加：自绘拖动兜底（2026-12-01）
+
+反馈「这次改动后窗口完全拖不动（顶栏右侧空白、按钮间隙都不行），重启也没用」。
+
+排查结论：dev 构建里 Tauri 的 `drag.js`、拖拽判定和 `start_dragging` 权限/IPC 都正常
+（顶栏空白处命中带 `data-tauri-drag-region` 的元素，`plugin:window|start_dragging` 调用成功），
+问题出在「完全依赖 Tauri 自带 drag.js + 无边框窗口最大化后系统移动循环不还原」。
+
+修法（`src/components/TopBar.tsx`）：
+
+- 顶栏加 `onMouseDownCapture` 自绘拖动：非交互区域按下并移动 ≥4px 后直接 `startDragging()`，
+  不再依赖 `drag.js` 的命中判定（capture 阶段 `stopPropagation`，避免和 drag.js 双重触发）；
+- 最大化时先 `unmaximize()` 再拖（还原后跟手），普通单击不会误还原；
+- 页签 / 按钮 / 输入框 / Emoji 弹层跳过，不抢它们的点击；
+- 双击仍走 `onDoubleClick` 切最大化，并拦掉 drag.js 的第二次 toggle（否则两次互相抵消）；
+- 顺带修掉 AI 项目模式里「确认范围仍然在项目页做」的过期提示，改成对话内确认。
+
+实测（dev 构建 + CDP 注入真实鼠标事件）：
+
+| 场景 | 结果 |
+|---|---|
+| 页签条空白按下 + 移动 | 触发自绘拖动（无异常，窗口存活） |
+| 空白处单击 | 不拖动、不最大化 |
+| 顶栏空白双击 | 只切换一次最大化（false→true） |
+| 点页签 | 正常切换页面 |
+| 控制台 | 无 exception / unhandledrejection |

@@ -21,6 +21,7 @@ const TOOLS: { name: string; kind: "read" | "write" | "destructive"; label: stri
   { name: "delete_task", kind: "destructive", label: "删除任务" },
   { name: "scan_project", kind: "write", label: "扫描项目" },
   { name: "propose_modules", kind: "write", label: "提交模块提案" },
+  { name: "confirm_modules", kind: "write", label: "确认模块范围" },
   { name: "save_module_analysis", kind: "write", label: "保存模块分析" },
   { name: "write_project_doc", kind: "write", label: "写项目文档" },
 ];

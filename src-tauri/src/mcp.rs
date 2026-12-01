@@ -192,12 +192,12 @@ fn tools() -> Value {
         },
         {
             "name": "propose_modules",
-            "description": "把确定性候选归并成业务模块（名称/说明/路径/置信度）。提交后状态变 pending_review，必须让用户去 Xin 的『项目分析』页确认后才能继续",
+            "description": "把确定性候选归并成业务模块（名称/说明/路径/置信度）。提交后请在对话里把清单发给用户看、问要不要调整；用户改主意可以再次调用覆盖提案；用户明确同意后再调用 confirm_modules。不要自己确认",
             "inputSchema": { "type": "object", "properties": {
                 "run_id": { "type": "integer" },
                 "modules": { "type": "array", "items": { "type": "object", "properties": {
                     "key": { "type": "string" },
-                    "name": { "type": "string" },
+                    "name": { "type": "string", "description": "中文业务名，如「登录鉴权」「订单创建」" },
                     "description": { "type": "string" },
                     "paths": { "type": "array", "items": { "type": "string" } },
                     "confidence": { "type": "string" }
@@ -205,9 +205,22 @@ fn tools() -> Value {
             }, "required": ["run_id", "modules"] },
             "annotations": { "readOnlyHint": false, "openWorldHint": false }
         },
+        {
+            "name": "confirm_modules",
+            "description": "用户在上面的对话里明确同意模块范围后才调用（不要自己决定；用户没同意时不要调用）。modules 只传用户改过的项（key + include/name），没提到的默认保留；调用前先把最终模块清单发给用户看。如果 run 已经是 running（用户可能直接点了 Xin 对话里的确认卡片），不要重复确认，直接用 get_module_map 继续",
+            "inputSchema": { "type": "object", "properties": {
+                "run_id": { "type": "integer" },
+                "modules": { "type": "array", "items": { "type": "object", "properties": {
+                    "key": { "type": "string" },
+                    "name": { "type": "string" },
+                    "include": { "type": "boolean" }
+                }, "required": ["key"] } }
+            }, "required": ["run_id"] },
+            "annotations": { "readOnlyHint": false, "openWorldHint": false }
+        },
         read_tool(
             "get_module_map",
-            "读取 run 的模块地图和确认状态；review_required=true 时不要继续分析",
+            "读取 run 的模块地图和确认状态；review_required=true 时说明用户还没在对话里确认，不要继续分析，先和用户对齐模块范围",
             json!({ "type": "object", "properties": { "run_id": { "type": "integer" } }, "required": ["run_id"] })
         ),
         {
@@ -494,6 +507,11 @@ fn dispatch(core: &Core, name: &str, args: &Value) -> Result<Value, String> {
             args.get("run_id").and_then(|v| v.as_i64()).ok_or("run_id required")?,
             args.get("modules").ok_or("modules required")?,
         )?),
+        "confirm_modules" => Ok(analysis::confirm_from_overrides(
+            core,
+            args.get("run_id").and_then(|v| v.as_i64()).ok_or("run_id required")?,
+            args.get("modules").unwrap_or(&Value::Null),
+        )?),
         "get_module_map" => Ok(analysis::get_run(
             core,
             args.get("run_id").and_then(|v| v.as_i64()).ok_or("run_id required")?,
@@ -573,7 +591,7 @@ pub fn run_stdio(mut core: Core) {
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": "xin", "version": server_version() },
                     "instructions": format!(
-                        "Xin 本地知识库 MCP。当前工作区：{ws}。写页面优先传 blocks；更新已有页面请带 expected_rev（read_page 返回），否则可能覆盖 GUI 未保存的编辑。永久删除任务请用 delete_task（需要「全部」权限）。项目分析流程：list_projects → scan_project → 读关键文件 → propose_modules → 等用户在 Xin 的『项目分析』页确认 → get_module_map → 逐模块 save_module_analysis → write_project_doc；绝不能自己确认模块。"
+                        "Xin 本地知识库 MCP。当前工作区：{ws}。写页面优先传 blocks；更新已有页面请带 expected_rev（read_page 返回），否则可能覆盖 GUI 未保存的编辑。永久删除任务请用 delete_task（需要「全部」权限）。项目分析流程：list_projects → scan_project → 读关键文件 → propose_modules（模块名用中文业务名） → 在对话里把模块清单发给用户、等用户正常对话确认或调整（不要提示去项目页，也不要自己确认；用户也可能直接点 Xin 对话里的确认卡片，那样 run 会先变 running）→ 用户明确同意后调用 confirm_modules（已经 running 就跳过）→ get_module_map → 逐模块 save_module_analysis → write_project_doc。"
                     )
                 }))
             }

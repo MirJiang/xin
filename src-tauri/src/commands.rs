@@ -1,4 +1,5 @@
 //! Tauri commands (frontend <-> Rust), spec §6 MVP set.
+use xin_core::agent_mcp;
 use xin_core::analysis;
 use xin_core::core::{Config, Core, FolderRow, PageRow};
 use xin_core::local_agent;
@@ -215,6 +216,76 @@ pub fn agent_models(ctx: Ctx, id: String) -> Result<Vec<String>, String> {
     local_agent::models_for(&a)
 }
 
+/// 设置 → 本地 Agent：这个 agent 的 xin MCP 现在是什么状态（只读配置，不起进程）。
+#[tauri::command]
+pub fn agent_mcp_status(ctx: Ctx, agent_id: String) -> Result<Value, String> {
+    let agent = {
+        let c = lock(&ctx)?;
+        c.cfg
+            .agents
+            .items
+            .iter()
+            .find(|a| a.id == agent_id)
+            .cloned()
+            .ok_or_else(|| format!("agent {agent_id} 不存在"))?
+    };
+    Ok(agent_mcp::status(&agent))
+}
+
+/// 一键接入：写 agent 自己的 MCP 配置，然后立刻跑一遍校验（写完回读 + agent 自检 + MCP 握手）。
+#[tauri::command]
+pub async fn agent_mcp_install(ctx: Ctx<'_>, agent_id: String) -> Result<Value, String> {
+    let agent = {
+        let c = lock(&ctx)?;
+        c.cfg
+            .agents
+            .items
+            .iter()
+            .find(|a| a.id == agent_id)
+            .cloned()
+            .ok_or_else(|| format!("agent {agent_id} 不存在"))?
+    };
+    tauri::async_runtime::spawn_blocking(move || agent_mcp::install(&agent))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// 重新校验：不改配置，只检查「配置里有 xin + agent 认到 + xin-mcp 能握手」。
+#[tauri::command]
+pub async fn agent_mcp_verify(ctx: Ctx<'_>, agent_id: String) -> Result<Value, String> {
+    let agent = {
+        let c = lock(&ctx)?;
+        c.cfg
+            .agents
+            .items
+            .iter()
+            .find(|a| a.id == agent_id)
+            .cloned()
+            .ok_or_else(|| format!("agent {agent_id} 不存在"))?
+    };
+    tauri::async_runtime::spawn_blocking(move || Ok::<Value, String>(agent_mcp::verify(&agent)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// 移除 xin MCP（不卸载 agent 本身）。
+#[tauri::command]
+pub async fn agent_mcp_remove(ctx: Ctx<'_>, agent_id: String) -> Result<Value, String> {
+    let agent = {
+        let c = lock(&ctx)?;
+        c.cfg
+            .agents
+            .items
+            .iter()
+            .find(|a| a.id == agent_id)
+            .cloned()
+            .ok_or_else(|| format!("agent {agent_id} 不存在"))?
+    };
+    tauri::async_runtime::spawn_blocking(move || agent_mcp::remove(&agent))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub fn agent_chat(
     app: tauri::AppHandle,
@@ -256,6 +327,7 @@ pub fn agent_chat(
         let name = match ev.kind.as_str() {
             "started" => "agent-started",
             "delta" => "agent-delta",
+            "thinking" => "agent-thinking",
             "tool" => "agent-tool",
             "done" => "agent-done",
             _ => "agent-error",
@@ -429,6 +501,20 @@ pub fn analysis_latest_run(ctx: Ctx, project_id: i64) -> Result<Option<Value>, S
 pub fn analysis_get_run(ctx: Ctx, run_id: i64) -> Result<Value, String> {
     let c = lock(&ctx)?;
     analysis::get_run(&c, run_id)
+}
+
+/// 某个对话会话的待确认提案（卡片只属于发起它的会话，新会话不会看到旧卡片）。
+#[tauri::command]
+pub fn analysis_pending_runs(ctx: Ctx, session_id: i64) -> Result<Vec<Value>, String> {
+    let c = lock(&ctx)?;
+    analysis::pending_runs(&c, session_id)
+}
+
+/// 本轮对话里 agent 调过 scan/propose 之后，把新产生的 pending 提案归到当前会话。
+#[tauri::command]
+pub fn analysis_claim_runs(ctx: Ctx, session_id: i64, since: i64) -> Result<usize, String> {
+    let c = lock(&ctx)?;
+    analysis::claim_runs(&c, session_id, since)
 }
 
 #[tauri::command]
@@ -942,9 +1028,11 @@ pub fn all() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         view_create, view_delete,
         agent_discover, agent_add, agent_remove, agent_set_default, agent_chat, agent_cancel,
         agent_models, agent_catalog,        agent_session_open, agent_session_get, agent_session_new, agent_session_set_external,
+        agent_mcp_status, agent_mcp_install, agent_mcp_verify, agent_mcp_remove,
         agent_append, agent_sessions, agent_clear,
         project_list, project_add, project_update, project_remove,
         analysis_latest_run, analysis_get_run, analysis_confirm_modules, analysis_project_docs,
+        analysis_pending_runs, analysis_claim_runs,
         due_tasks,
         attach_save, attach_path,
         ext_adopt, ext_list, ext_meta, ext_read, ext_write, ext_forget, ext_pin,

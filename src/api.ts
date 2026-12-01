@@ -272,6 +272,45 @@ export interface VaultChildren {
 export interface Msg {
   role: string;
   content: string;
+  /** 思考过程（agent 有 reasoning/thinking 输出时才有；老会话没有） */
+  think?: string;
+  /** 本轮工具调用（跟着这一条回复走，结束折叠） */
+  tools?: ToolCall[];
+}
+
+/** 一次工具调用：名称 + 一行参数摘要 */
+export interface ToolCall {
+  name: string;
+  detail: string;
+}
+
+/** 一键接入 MCP 后的一条校验项 */
+export interface AgentMcpCheck {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+/** 本地 agent 的 xin MCP 状态（设置 → 本地 Agent / AI 面板弹层用） */
+export interface AgentMcpStatus {
+  kind: string;
+  /** 这个 agent 是否知道把 MCP 配到哪 */
+  supported: boolean;
+  /** 对话时由 Xin 自动注入（Claude Code），不需要写配置 */
+  auto: boolean;
+  installable?: boolean;
+  installed: boolean;
+  /** 配置里有 xin，但指向的不是当前这份 xin-mcp */
+  stale?: boolean;
+  config_path: string | null;
+  config_label: string;
+  command: string | null;
+  note: string;
+  error?: string | null;
+  /** 校验结果（status 没有；install/verify 有） */
+  ok?: boolean;
+  checks?: AgentMcpCheck[];
+  summary?: string;
 }
 
 export type FieldType =
@@ -355,7 +394,7 @@ async function call<T>(name: string, args?: Record<string, unknown>): Promise<T>
 /** AI stream events: Tauri events or bridge SSE. Returns unsubscribe. */
 export function onAiEvent(handler: (event: string, payload: unknown) => void): () => void {
   if (inTauri) {
-    const un = ["agent-started", "agent-delta", "agent-tool", "agent-done", "agent-error"].map(
+    const un = ["agent-started", "agent-delta", "agent-thinking", "agent-tool", "agent-done", "agent-error"].map(
       (name) => {
         const p = listen(name, (e) => handler(name, e.payload));
         return () => {
@@ -650,6 +689,16 @@ export const api = {
     >("agent_sessions", { agentId }),
   agentClear: (sessionId: number) => call<void>("agent_clear", { sessionId }),
 
+  // ---------- 本地 agent 的 xin MCP 接入（一键写配置 + 校验） ----------
+  /** 只读状态：配置里有没有 xin（不启动进程） */
+  agentMcpStatus: (agentId: string) => call<AgentMcpStatus>("agent_mcp_status", { agentId }),
+  /** 一键接入：写 agent 自己的 MCP 配置，写完自动校验 */
+  agentMcpInstall: (agentId: string) => call<AgentMcpStatus>("agent_mcp_install", { agentId }),
+  /** 重新校验：配置回读 + agent 自检 + xin-mcp 握手 */
+  agentMcpVerify: (agentId: string) => call<AgentMcpStatus>("agent_mcp_verify", { agentId }),
+  /** 从 agent 配置里移除 xin（不卸载 agent） */
+  agentMcpRemove: (agentId: string) => call<AgentMcpStatus>("agent_mcp_remove", { agentId }),
+
   // projects + project analysis (MCP tools drive scans/analysis; GUI confirms modules)
   projectList: () => call<Project[]>("project_list"),
   projectAdd: (name: string, roots: string[], excludes: string, brief: string) =>
@@ -664,6 +713,12 @@ export const api = {
     call<AnalysisRun>("analysis_confirm_modules", { runId, modules }),
   analysisProjectDocs: (projectId: number) =>
     call<AnalysisDoc[]>("analysis_project_docs", { projectId }),
+  /** 对话里的待确认模块提案：只属于发起它的会话，新会话不会看到旧卡片 */
+  analysisPendingRuns: (sessionId: number) =>
+    call<AnalysisRun[]>("analysis_pending_runs", { sessionId }),
+  /** 本轮 agent 调过 scan/propose 后，把新 pending 提案归到当前会话（返回认领数量） */
+  analysisClaimRuns: (sessionId: number, since: number) =>
+    call<number>("analysis_claim_runs", { sessionId, since }),
 
   // reminders
   dueTasks: () =>

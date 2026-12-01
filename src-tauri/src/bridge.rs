@@ -1,6 +1,7 @@
 //! Dev/web bridge: `xin.exe --bridge [port]` serves the same core over HTTP so the
 //! frontend can run in a plain browser (CDP-testable) without Tauri IPC.
 //! POST /cmd/<name> {args} -> {ok, value|error}; GET /events -> SSE (agent events).
+use xin_core::agent_mcp;
 use xin_core::analysis;
 use xin_core::core::Core;
 use xin_core::local_agent;
@@ -265,6 +266,23 @@ fn dispatch(
             drop(c);
             Ok(json!(local_agent::models_for(&a)?))
         }
+        "agent_mcp_status" | "agent_mcp_install" | "agent_mcp_verify" | "agent_mcp_remove" => {
+            let id = gs(args, "agentId").ok_or("agentId required")?;
+            let a = c
+                .cfg
+                .agents
+                .items
+                .iter()
+                .find(|a| a.id == id)
+                .cloned()
+                .ok_or_else(|| format!("agent {id} 不存在"))?;
+            Ok(match name {
+                "agent_mcp_status" => agent_mcp::status(&a),
+                "agent_mcp_install" => agent_mcp::install(&a)?,
+                "agent_mcp_verify" => agent_mcp::verify(&a),
+                _ => agent_mcp::remove(&a)?,
+            })
+        }
         "agent_chat" => {
             let agent_id = gs(args, "agentId").unwrap_or("");
             let agent = c
@@ -288,6 +306,7 @@ fn dispatch(
                 let name = match ev.kind.as_str() {
                     "started" => "agent-started",
                     "delta" => "agent-delta",
+                    "thinking" => "agent-thinking",
                     "tool" => "agent-tool",
                     "done" => "agent-done",
                     _ => "agent-error",
@@ -408,6 +427,15 @@ fn dispatch(
         "analysis_get_run" => Ok(json!(analysis::get_run(
             &c,
             gi(args, "runId").ok_or("runId required")?
+        )?)),
+        "analysis_pending_runs" => Ok(json!(analysis::pending_runs(
+            &c,
+            gi(args, "sessionId").ok_or("sessionId required")?
+        )?)),
+        "analysis_claim_runs" => Ok(json!(analysis::claim_runs(
+            &c,
+            gi(args, "sessionId").ok_or("sessionId required")?,
+            gi(args, "since").ok_or("since required")?
         )?)),
         "analysis_confirm_modules" => Ok(json!(analysis::confirm_modules(
             &c,

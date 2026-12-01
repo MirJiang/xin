@@ -3,7 +3,9 @@ import {
   ArrowUp,
   Bot,
   Check,
+  CheckCircle2,
   ChevronDown,
+  ChevronRight,
   FileSearch,
   FolderKanban,
   History,
@@ -18,7 +20,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { api, onAiEvent } from "../api";
-import type { Project } from "../api";
+import type { AgentMcpStatus, AnalysisRun, Msg, Project } from "../api";
 import { useApp } from "../store";
 import { confirmDialog } from "../confirm";
 import { agentMark, agentTagline, agentTone } from "../agentMeta";
@@ -52,6 +54,62 @@ function toolIcon(name: string) {
 }
 
 /**
+ * 一条回复的「思考 + 工具」折叠组：放在回复最上面，结束后自动收起，
+ * 展开时每个工具压成一行（图标 + 名字 + 单行参数摘要），不占正文空间。
+ */
+function ProcBlock({
+  msg,
+  live,
+  open,
+  onToggle,
+}: {
+  msg: Msg;
+  live: boolean;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const tools = msg.tools ?? [];
+  const count = tools.length;
+  const latest = count > 0 ? tools[count - 1] : null;
+  const summary = [msg.think ? "思考" : "", count ? `${count} 个工具` : ""]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <div className={"ai-proc" + (open ? " open" : "")}>
+      <button
+        className="ai-proc-head"
+        aria-expanded={open}
+        title={open ? "收起思考与工具" : "展开思考与工具"}
+        onClick={onToggle}
+      >
+        <ChevronRight size={12} className={"ai-proc-chev" + (open ? " open" : "")} />
+        <span className="ai-proc-title">思考与工具</span>
+        <span className="ai-proc-sum">
+          {live && latest ? `正在 ${latest.name}` : summary}
+        </span>
+        {live && <span className="ai-proc-live" aria-label="进行中" />}
+      </button>
+      {open && (
+        <div className="ai-proc-body">
+          {msg.think && <div className="ai-proc-think">{msg.think}</div>}
+          {count > 0 && (
+            <div className="ai-proc-tools">
+              {tools.map((t, i) => (
+                <div className="ai-proc-tool" key={i} title={t.detail || t.name}>
+                  <span className="ai-proc-ico">{toolIcon(t.name)}</span>
+                  <b>{t.name}</b>
+                  {t.detail && <span className="ai-proc-detail">{t.detail}</span>}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
  * AI 页签：本机 agent 工作台。
  * 模式：对话（工作区根目录）/ 项目分析（选登记项目，用项目源码目录）。
  * agent 选择在输入框左侧，点击弹下拉。
@@ -77,8 +135,21 @@ export default function AiPanel() {
   const [externalId, setExternalId] = useState("");
   const [model, setModel] = useState("");
   const [models, setModels] = useState<string[]>([]);
-  const [tools, setTools] = useState<{ name: string; detail: string }[]>([]);
+  /** 展开/收起的「思考与工具」：键是消息下标；没记录时跟随是否还在生成 */
+  const [procOpen, setProcOpen] = useState<Record<number, boolean>>({});
   const [status, setStatus] = useState("");
+  /** AI 弹层里的 xin MCP 快捷接入状态 */
+  const [mcpSt, setMcpSt] = useState<AgentMcpStatus | null>(null);
+  const [mcpBusy, setMcpBusy] = useState(false);
+  const [mcpResult, setMcpResult] = useState<AgentMcpStatus | null>(null);
+  const [mcpErr, setMcpErr] = useState("");
+  /** 待确认提案（跨项目）：只是可选的确认卡片，不点也能在对话里调整 */
+  const [pendingRuns, setPendingRuns] = useState<AnalysisRun[]>([]);
+  const [runEdits, setRunEdits] = useState<Record<string, { include: boolean; name: string }>>({});
+  /** 卡片展开状态；默认收起成一行 */
+  const [runOpen, setRunOpen] = useState<Record<number, boolean>>({});
+  const [runBusy, setRunBusy] = useState(false);
+  const [runNote, setRunNote] = useState("");
   const [agentMenu, setAgentMenu] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [sessions, setSessions] = useState<AgentSessionRow[]>([]);
@@ -90,6 +161,12 @@ export default function AiPanel() {
   const cancelled = useRef(false);
   const sessionRef = useRef<number | null>(null);
   sessionRef.current = sessionId;
+  /** 本轮对话开始时间（秒）：agent 调 scan/propose 后用来把新提案归到当前会话 */
+  const roundStart = useRef(0);
+  /** 本轮属于哪个会话（中途切会话也不会把提案认到别的会话上） */
+  const roundSession = useRef<number | null>(null);
+  /** 待确认卡片的数据刷新函数（认领提案后立即刷一次） */
+  const pendingLoader = useRef<() => void>(() => {});
   const modelRef = useRef(model);
   modelRef.current = model;
 
@@ -211,7 +288,7 @@ export default function AiPanel() {
         setSessionId(s.id);
         setExternalId(s.external_id ?? "");
         setModel(s.model ?? "");
-        setTools([]);
+        setProcOpen({});
         set({ chat: s.messages.map((m) => ({ role: m.role, content: m.content })) });
       } catch {
         /* 没有工作区时保持空白 */
@@ -224,6 +301,18 @@ export default function AiPanel() {
   }, [agent?.id, sel, mode, activeProject?.id, workDir]);
 
   useEffect(() => {
+    /** 一轮结束后：把这一轮里 agent 新产生/更新的 pending 提案归到当前会话（卡片只在当前会话显示） */
+    const claimRound = () => {
+      const sid = roundSession.current;
+      const since = roundStart.current;
+      if (!sid || !since) return;
+      void api
+        .analysisClaimRuns(sid, since - 2)
+        .then((n) => {
+          if (n > 0) pendingLoader.current();
+        })
+        .catch(() => {});
+    };
     const un = onAiEvent((event, payload) => {
       if (event === "agent-started") {
         const p = payload as { id: string; sessionId?: string };
@@ -249,19 +338,38 @@ export default function AiPanel() {
         const cur = [...useApp.getState().chat];
         const last = cur[cur.length - 1];
         if (last?.role === "assistant") {
-          cur[cur.length - 1] = { role: "assistant", content: last.content + p.delta };
+          cur[cur.length - 1] = { ...last, content: last.content + p.delta };
           set({ chat: cur });
         }
         setStatus("生成中");
+      } else if (event === "agent-thinking") {
+        const p = payload as { id: string; delta?: string };
+        if (p.id !== lastStream.current || !p.delta) return;
+        const cur = [...useApp.getState().chat];
+        const last = cur[cur.length - 1];
+        if (last?.role === "assistant") {
+          cur[cur.length - 1] = { ...last, think: (last.think ?? "") + p.delta };
+          set({ chat: cur });
+        }
+        setStatus("思考中");
       } else if (event === "agent-tool") {
         const p = payload as { id: string; name?: string; detail?: string };
         if (p.id !== lastStream.current) return;
-        setTools((t) => [...t, { name: p.name || "工具", detail: p.detail || "" }]);
+        const cur = [...useApp.getState().chat];
+        const last = cur[cur.length - 1];
+        if (last?.role === "assistant") {
+          cur[cur.length - 1] = {
+            ...last,
+            tools: [...(last.tools ?? []), { name: p.name || "工具", detail: p.detail || "" }],
+          };
+          set({ chat: cur });
+        }
         setStatus("调用工具");
       } else if (event === "agent-error") {
         const p = payload as { id: string; error?: string };
         if (p.id !== lastStream.current) return;
         setStatus(p.error || "出错了");
+        claimRound();
       } else if (event === "agent-done") {
         const p = payload as {
           id: string;
@@ -290,7 +398,7 @@ export default function AiPanel() {
         if (last?.role === "assistant") {
           answer = answer || last.content;
           cur[cur.length - 1] = {
-            role: "assistant",
+            ...last,
             content: answer || (p.error ? `出错：${p.error}` : "（已停止）"),
           };
           set({ chat: cur });
@@ -301,6 +409,7 @@ export default function AiPanel() {
           void api.agentAppend(sessionRef.current, "assistant", answer).catch(() => {});
         }
         cancelled.current = false;
+        claimRound();
       }
     });
     return un;
@@ -319,7 +428,7 @@ export default function AiPanel() {
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: "smooth" });
-  }, [chat, tools]);
+  }, [chat]);
 
   useEffect(() => {
     const el = ta.current;
@@ -332,7 +441,7 @@ export default function AiPanel() {
     setAgentId(id);
     setAgentMenu(false);
     setHistoryOpen(false);
-    setTools([]);
+    setProcOpen({});
     setStatus("");
     setExternalId("");
   };
@@ -340,16 +449,18 @@ export default function AiPanel() {
   const chooseMode = (next: Mode) => {
     if (next === mode) return;
     setMode(next);
-    setTools([]);
+    setProcOpen({});
     setStatus("");
     setExternalId("");
   };
 
-  const send = async () => {
-    const q = input.trim();
+  const send = async (text?: string) => {
+    const q = (text ?? input).trim();
     if (!q || streaming || !agent || !modeReady) return;
-    setInput("");
-    setTools([]);
+    if (text === undefined) setInput("");
+    roundStart.current = Math.floor(Date.now() / 1000);
+    roundSession.current = sessionRef.current;
+    setProcOpen({});
     setStatus("启动中");
     cancelled.current = false;
     set({
@@ -372,7 +483,7 @@ export default function AiPanel() {
     }
     const prefix =
       mode === "project" && activeProject
-        ? `[项目分析模式]\n项目：${activeProject.name}\n源码目录：${activeProject.roots.join("、")}\n请基于这些目录分析；先 list_projects / scan_project，propose_modules 后提醒用户到 Xin 的「项目」页确认，不要自己确认。\n\n`
+        ? `[项目分析模式]\n项目：${activeProject.name}\n源码目录：${activeProject.roots.join("、")}\n请基于这些目录分析；先 list_projects / scan_project，propose_modules 后在对话里把模块清单发给用户、等用户用正常对话确认或调整（不要提示去项目页，也不要自己确认）；用户明确同意后调用 confirm_modules，再逐模块分析。\n\n`
         : "";
     const id = crypto.randomUUID();
     lastStream.current = id;
@@ -414,7 +525,7 @@ export default function AiPanel() {
     const id = await api.agentSessionNew(sel, agent.id, workDir, PERMISSION, model || null);
     setSessionId(id);
     setExternalId("");
-    setTools([]);
+    setProcOpen({});
     set({ chat: [] });
     setHistoryOpen(false);
   };
@@ -424,7 +535,7 @@ export default function AiPanel() {
     setSessionId(s.id);
     setExternalId(s.external_id ?? "");
     setModel(s.model ?? "");
-    setTools([]);
+    setProcOpen({});
     set({ chat: s.messages.map((m) => ({ role: m.role, content: m.content })) });
     setHistoryOpen(false);
   };
@@ -433,8 +544,160 @@ export default function AiPanel() {
     if (sessionId == null) return;
     if (!(await confirmDialog("清空当前会话的历史记录？"))) return;
     await api.agentClear(sessionId);
-    setTools([]);
+    setProcOpen({});
     set({ chat: [] });
+  };
+
+  // 弹层打开时读一次当前 agent 的 MCP 状态（只读配置，不起进程）
+  useEffect(() => {
+    if (!agentMenu || !agent) return;
+    let alive = true;
+    setMcpSt(null);
+    setMcpResult(null);
+    setMcpErr("");
+    void api
+      .agentMcpStatus(agent.id)
+      .then((s) => {
+        if (alive) setMcpSt(s);
+      })
+      .catch(() => {
+        if (alive) setMcpSt(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [agentMenu, agent?.id]);
+
+  /** 弹层里一键接入：写配置 + 校验一次，结果直接显示在弹层里 */
+  const installMcp = async () => {
+    if (!agent || mcpBusy) return;
+    setMcpBusy(true);
+    setMcpErr("");
+    setMcpResult(null);
+    try {
+      const st = await api.agentMcpInstall(agent.id);
+      setMcpSt(st);
+      setMcpResult(st);
+    } catch (e) {
+      setMcpErr(String(e));
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const verifyMcp = async () => {
+    if (!agent || mcpBusy) return;
+    setMcpBusy(true);
+    setMcpErr("");
+    try {
+      const st = await api.agentMcpVerify(agent.id);
+      setMcpSt(st);
+      setMcpResult(st);
+    } catch (e) {
+      setMcpErr(String(e));
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  // 待确认提案的「可选确认卡片」：只属于发起它的对话会话（按 chat_session_id 过滤）。
+  // 新会话看不到旧会话的卡片，重新打开原会话还能看到；agent 在对话里确认后卡片自动消失。
+  useEffect(() => {
+    if (sessionId == null) {
+      pendingLoader.current = () => {};
+      setPendingRuns([]);
+      return;
+    }
+    let alive = true;
+    let busy = false;
+    const load = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const rows = await api.analysisPendingRuns(sessionId);
+        if (!alive) return;
+        setPendingRuns(rows);
+        setRunEdits((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const r of rows) {
+            for (const m of r.modules) {
+              const k = `${r.id}:${m.key}`;
+              if (!next[k]) {
+                next[k] = { include: m.status !== "excluded", name: m.name };
+                changed = true;
+              }
+            }
+          }
+          return changed ? next : prev;
+        });
+      } catch {
+        /* 没有工作区/数据库时忽略 */
+      } finally {
+        busy = false;
+      }
+    };
+    pendingLoader.current = () => void load();
+    setPendingRuns([]);
+    void load();
+    const t = window.setInterval(load, 3000);
+    return () => {
+      alive = false;
+      window.clearInterval(t);
+    };
+  }, [sessionId]);
+
+  const editOf = (runId: number, key: string, m: { name: string; status: string }) =>
+    runEdits[`${runId}:${key}`] ?? { include: m.status !== "excluded", name: m.name };
+
+  const toggleAllModules = (run: AnalysisRun) => {
+    const allOn = run.modules.every((m) => editOf(run.id, m.key, m).include);
+    setRunEdits((s) => {
+      const next = { ...s };
+      for (const m of run.modules) {
+        const cur = s[`${run.id}:${m.key}`] ?? { include: m.status !== "excluded", name: m.name };
+        next[`${run.id}:${m.key}`] = { ...cur, include: !allOn };
+      }
+      return next;
+    });
+  };
+
+  /** 点卡片确认：和 agent 调 confirm_modules 是同一个后端动作；不点卡片也完全不影响对话 */
+  const confirmRunFromCard = async (run: AnalysisRun) => {
+    if (runBusy || streaming) return;
+    const list = run.modules.map((m) => {
+      const e = editOf(run.id, m.key, m);
+      return { key: m.key, name: e.name.trim() || m.name, include: e.include };
+    });
+    const kept = list.filter((m) => m.include);
+    if (kept.length === 0) {
+      setRunNote("至少保留一个模块");
+      return;
+    }
+    setRunBusy(true);
+    setRunNote("");
+    try {
+      await api.analysisConfirmModules(run.id, list);
+      setPendingRuns((rows) => rows.filter((x) => x.id !== run.id));
+      const shown = kept.slice(0, 12).map((m) => m.name).join("、");
+      const names = kept.length > 12 ? `${shown} 等 ${kept.length} 个` : shown;
+      const last = [...useApp.getState().chat].reverse().find((m) => m.role === "assistant");
+      const fromThisChat = !!last?.tools?.some((t) => /(propose_modules|scan_project)/i.test(t.name));
+      const projectOk = mode === "chat" || activeProject?.id === run.project.id;
+      if (fromThisChat && projectOk && agent && modeReady && !streaming) {
+        setRunNote("已确认，agent 继续分析中…");
+        await send(
+          `我已在 Xin 的确认卡片上确认「${run.project.name}」的模块范围（run_id=${run.id}，共 ${kept.length} 个）：${names}。请直接用 get_module_map 继续逐模块分析并写文档，不要再确认。`,
+        );
+      } else {
+        setRunNote("已确认。在对话里说「继续」即可。");
+      }
+      window.setTimeout(() => setRunNote(""), 8000);
+    } catch (e) {
+      setRunNote(String(e));
+    } finally {
+      setRunBusy(false);
+    }
   };
 
   const tone = agentTone(agent?.kind ?? "");
@@ -499,7 +762,7 @@ export default function AiPanel() {
               onChange={(e) => {
                 setProjectId(Number(e.target.value));
                 setExternalId("");
-                setTools([]);
+                setProcOpen({});
               }}
             >
               {projects.map((p) => (
@@ -579,7 +842,7 @@ export default function AiPanel() {
                   </div>
                   <div className="ai-empty-hint">
                     {mode === "project"
-                      ? "agent 会在项目源码目录里扫模块；确认范围仍然在项目页做。"
+                      ? "agent 会在项目源码目录里扫模块，模块清单直接发在对话里；要合并/拆开/改名/去掉哪块直接说，同意后 agent 继续。"
                       : contextItems.length > 0
                         ? `会带上当前打开的 ${contextItems.length} 个文件/目录作为上下文，不需要再选目录。`
                         : "正常对话模式不选目录，默认用当前工作区。"}
@@ -600,47 +863,110 @@ export default function AiPanel() {
                   </div>
                 </div>
               )}
-              {chat.map((m, i) => (
-                <div key={i} className={"msg " + m.role}>
-                  {m.role === "assistant" && (
-                    <div className="msg-meta">
-                      <span className="agent-mark xs" style={{ background: tone.bg, color: tone.fg }}>
-                        {mark}
-                      </span>
-                      <span>{agent.name}</span>
-                      {agent.experimental && <span className="agent-badge">实验</span>}
-                      <span className="msg-meta-dot">·</span>
-                      <span>{model ? model.split("/").pop() : "自动"}</span>
-                    </div>
-                  )}
-                  {m.role === "assistant" && !(streaming && i === chat.length - 1) ? (
-                    <div className="ai-md-wrap">
-                      <AiMarkdown text={m.content} />
-                    </div>
-                  ) : (
-                    <div className="msg-body">
-                      {m.content || (streaming && i === chat.length - 1 ? "…" : "")}
-                    </div>
-                  )}
-                </div>
-              ))}
-              {tools.length > 0 && (
-                <div className="ai-tool-timeline">
-                  <div className="ai-tool-head">
-                    <span>本轮工具</span>
-                    <span className="muted small">{tools.length}</span>
+              {chat.map((m, i) => {
+                const live = streaming && i === chat.length - 1;
+                const hasProc = m.role === "assistant" && ((m.tools?.length ?? 0) > 0 || !!m.think);
+                const open = hasProc && (procOpen[i] ?? live);
+                return (
+                  <div key={i} className={"msg " + m.role}>
+                    {m.role === "assistant" && (
+                      <div className="msg-meta">
+                        <span className="agent-mark xs" style={{ background: tone.bg, color: tone.fg }}>
+                          {mark}
+                        </span>
+                        <span>{agent.name}</span>
+                        {agent.experimental && <span className="agent-badge">实验</span>}
+                        <span className="msg-meta-dot">·</span>
+                        <span>{model ? model.split("/").pop() : "自动"}</span>
+                      </div>
+                    )}
+                    {hasProc && (
+                      <ProcBlock
+                        msg={m}
+                        live={live}
+                        open={open}
+                        onToggle={() => setProcOpen((s) => ({ ...s, [i]: !open }))}
+                      />
+                    )}
+                    {m.role === "assistant" && !live ? (
+                      <div className="ai-md-wrap">
+                        <AiMarkdown text={m.content} />
+                      </div>
+                    ) : (
+                      <div className="msg-body">{m.content || (live ? "…" : "")}</div>
+                    )}
                   </div>
-                  {tools.map((t, i) => (
-                    <div className="ai-tool-item" key={"tool" + i}>
-                      <span className="ai-tool-ico">{toolIcon(t.name)}</span>
-                      <span className="ai-tool-text">
-                        <b>{t.name}</b>
-                        {t.detail && <span>{t.detail}</span>}
+                );
+              })}
+              {pendingRuns.map((run) => {
+                const modules = run.modules;
+                const kept = modules.filter((m) => editOf(run.id, m.key, m).include).length;
+                const open = !!runOpen[run.id];
+                return (
+                  <div className={"ai-run-card" + (open ? " open" : "")} key={"run" + run.id}>
+                    <button
+                      className="ai-run-head"
+                      aria-expanded={open}
+                      onClick={() => setRunOpen((s) => ({ ...s, [run.id]: !open }))}
+                    >
+                      <ChevronRight size={12} className={"ai-run-chev" + (open ? " open" : "")} />
+                      <span className="ai-run-title">待确认模块 ·「{run.project.name}」</span>
+                      <span className="ai-run-count">
+                        {kept}/{modules.length}
                       </span>
-                    </div>
-                  ))}
-                </div>
-              )}
+                      <span className="ai-run-hint">也可以在对话里直接说哪里要改</span>
+                    </button>
+                    {open && (
+                      <div className="ai-run-body">
+                        <div className="ai-run-list">
+                          {modules.map((m) => {
+                            const e = editOf(run.id, m.key, m);
+                            const k = `${run.id}:${m.key}`;
+                            return (
+                              <label className={"ai-run-item" + (e.include ? "" : " off")} key={k}>
+                                <input
+                                  type="checkbox"
+                                  checked={e.include}
+                                  onChange={() =>
+                                    setRunEdits((s) => ({ ...s, [k]: { ...e, include: !e.include } }))
+                                  }
+                                />
+                                <input
+                                  className="ai-run-name"
+                                  value={e.name}
+                                  onChange={(ev) =>
+                                    setRunEdits((s) => ({ ...s, [k]: { ...e, name: ev.target.value } }))
+                                  }
+                                />
+                                <span className="ai-run-files">{m.file_count} 文件</span>
+                                {m.paths.length > 0 && (
+                                  <span className="ai-run-path" title={m.paths.join("\n")}>
+                                    {m.paths.join(", ")}
+                                  </span>
+                                )}
+                              </label>
+                            );
+                          })}
+                        </div>
+                        <div className="ai-run-actions">
+                          <button className="btn-ghost small" onClick={() => toggleAllModules(run)}>
+                            全选 / 反选
+                          </button>
+                          <button
+                            className="btn-primary"
+                            disabled={runBusy || streaming || kept === 0}
+                            onClick={() => void confirmRunFromCard(run)}
+                          >
+                            <CheckCircle2 size={13} />{" "}
+                            {runBusy ? "确认中…" : `确认 ${kept} 个模块`}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              {runNote && <div className="ai-run-note">{runNote}</div>}
               <div ref={bottom} />
             </div>
           </div>
@@ -722,9 +1048,42 @@ export default function AiPanel() {
                             <br />
                           </>
                         )}
-                        {agent.kind === "claude"
-                          ? "Claude Code 会自动注入 Xin 的 MCP 工具。"
-                          : "Xin 工具需要在 agent 自己那边配置 xin MCP。"}
+                        {agent.kind === "claude" ? (
+                          <span>Xin 工具：对话时自动注入（--mcp-config），不用额外配置。</span>
+                        ) : mcpSt && !mcpSt.supported ? (
+                          <span>
+                            这个 agent 还没有已知的 MCP 配置位置；可以到「设置 → MCP 权限」复制配置手动加。
+                          </span>
+                        ) : mcpSt?.installed ? (
+                          <span className="ai-mcp-line">
+                            <span className="ai-mcp-ok">
+                              <Check size={11} /> Xin MCP 已接入{mcpSt.stale ? "（路径不一致）" : ""}
+                            </span>
+                            <button
+                              className="ai-mcp-link"
+                              disabled={mcpBusy}
+                              onClick={() => void (mcpSt.stale ? installMcp() : verifyMcp())}
+                            >
+                              {mcpBusy ? "处理中…" : mcpSt.stale ? "重新接入" : "重新校验"}
+                            </button>
+                          </span>
+                        ) : (
+                          <span className="ai-mcp-line">
+                            <span>Xin 工具还没接进 {agent.name}。</span>
+                            <button
+                              className="btn-ghost small"
+                              disabled={mcpBusy || !mcpSt}
+                              onClick={() => void installMcp()}
+                            >
+                              <Plug size={11} /> {mcpBusy ? "接入中…" : "一键接入 MCP"}
+                            </button>
+                          </span>
+                        )}
+                        {(mcpResult?.summary || mcpErr) && (
+                          <div className={"ai-mcp-result" + (mcpResult?.ok ? " ok" : " err")}>
+                            {mcpResult?.summary ?? mcpErr}
+                          </div>
+                        )}
                       </div>
                     </div>
                   </>
@@ -767,7 +1126,7 @@ export default function AiPanel() {
                   title="发送"
                   aria-label="发送"
                   disabled={!input.trim() || !modeReady}
-                  onClick={send}
+                  onClick={() => void send()}
                 >
                   <ArrowUp size={15} />
                 </button>

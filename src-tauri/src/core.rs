@@ -462,6 +462,8 @@ impl Core {
                UNIQUE(project_id,doc_key));",
         )
         .map_err(|e| e.to_string())?;
+        // 提案卡片按「发起它的对话」归属：新会话不应该看到旧会话的待确认卡片。
+        add_column_if_missing(&db, "analysis_run", "chat_session_id", "INTEGER")?;
         // 旧的 tantivy 索引目录：搜索改成文件扫描后不再需要，顺手清掉（老工作区只会大一次）。
         let legacy_index = path.join(".app").join("search-index");
         if legacy_index.exists() {
@@ -1878,6 +1880,12 @@ mod tests {
         let run = crate::analysis::propose_modules(&core, rid, &modules).unwrap();
         assert_eq!(run["status"], "pending_review");
 
+        // 卡片按会话归属：别的会话看不到，当前会话认领后才看得到
+        assert!(crate::analysis::pending_runs(&core, 42).unwrap().is_empty());
+        assert_eq!(crate::analysis::claim_runs(&core, 42, 0).unwrap(), 1);
+        assert_eq!(crate::analysis::pending_runs(&core, 42).unwrap().len(), 1);
+        assert!(crate::analysis::pending_runs(&core, 7).unwrap().is_empty());
+
         let analysis = json!({
             "purpose": "账号登录",
             "business_rules": [{
@@ -1891,12 +1899,15 @@ mod tests {
             "未确认前不能写分析"
         );
 
-        let confirmed = json!([
-            { "key": "auth", "name": "登录", "include": true },
-            { "key": "orders", "name": "订单", "include": false }
-        ]);
-        let run = crate::analysis::confirm_modules(&core, rid, &confirmed).unwrap();
+        // 对话里确认：只传用户改过的项（这里排除 orders），没提到的默认保留
+        let run = crate::analysis::confirm_from_overrides(
+            &core,
+            rid,
+            &json!([{ "key": "orders", "include": false }]),
+        )
+        .unwrap();
         assert_eq!(run["status"], "running");
+        assert!(crate::analysis::pending_runs(&core, 42).unwrap().is_empty());
         assert!(run["modules"]
             .as_array()
             .unwrap()
@@ -1913,6 +1924,20 @@ mod tests {
 
         let saved2 = crate::analysis::save_analysis(&core, rid, "auth", &analysis, true).unwrap();
         assert_eq!(saved2["doc"]["action"], "updated", "重跑应更新同一页而不是新建");
+
+        // 同一个项目重复强制扫描：旧提案标 superseded，不会出现多张重复的待确认
+        let a = crate::analysis::scan_project(&core, pid, true).unwrap();
+        let b = crate::analysis::scan_project(&core, pid, true).unwrap();
+        let a_id = a["id"].as_i64().unwrap();
+        let b_id = b["id"].as_i64().unwrap();
+        assert_eq!(
+            crate::analysis::get_run(&core, a_id).unwrap()["status"],
+            "superseded"
+        );
+        crate::analysis::claim_runs(&core, 77, 0).unwrap();
+        let pending = crate::analysis::pending_runs(&core, 77).unwrap();
+        assert_eq!(pending.len(), 1, "同一项目只留一份待确认: {pending:#?}");
+        assert_eq!(pending[0]["id"], b_id);
 
         drop(core);
         let _ = std::fs::remove_dir_all(&dir);

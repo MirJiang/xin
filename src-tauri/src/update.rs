@@ -863,10 +863,13 @@ mod tests {
         let zip_for_routes = zip.clone();
         let sk_for_routes = sk.clone();
 
+        // 版本号必须高于当前二进制，否则 check() 会判定"已是最新"（测试用固定大版本，避免跟着 Cargo 版本变）
+        let new_ver = "9.9.9";
+        let new_ver_for_routes = new_ver;
         let server = TestServer::new(move |base| {
             let m = signed(
                 Manifest {
-                    version: "0.2.0".into(),
+                    version: new_ver_for_routes.into(),
                     notes: "e2e".into(),
                     url: format!("{base}/pkg.zip"),
                     sha256: sha.clone(),
@@ -896,7 +899,7 @@ mod tests {
         let endpoint = format!("{}/manifest.json", server.base);
         let info = check(&endpoint, &pub_b64).await.expect("check");
         assert!(info.available);
-        assert_eq!(info.latest, "0.2.0");
+        assert_eq!(info.latest, new_ver);
         assert_eq!(info.size, size);
 
         let root = std::env::temp_dir().join(format!(
@@ -912,11 +915,11 @@ mod tests {
             .expect("stage");
         assert_eq!(staged.files.len(), 2);
         assert_eq!(
-            std::fs::read(root.join("0.2.0").join("xin.exe")).unwrap(),
+            std::fs::read(root.join(new_ver).join("xin.exe")).unwrap(),
             b"gui-binary"
         );
         assert_eq!(
-            std::fs::read(root.join("0.2.0").join("xin-mcp.exe")).unwrap(),
+            std::fs::read(root.join(new_ver).join("xin-mcp.exe")).unwrap(),
             b"mcp-binary"
         );
 
