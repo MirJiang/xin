@@ -22,6 +22,7 @@ import type { Project } from "../api";
 import { useApp } from "../store";
 import { confirmDialog } from "../confirm";
 import { agentMark, agentTagline, agentTone } from "../agentMeta";
+import AiMarkdown from "./AiMarkdown";
 
 type AgentSessionRow = { id: number; title: string; page_id: number | null; mtime: number };
 type Mode = "chat" | "project";
@@ -612,9 +613,15 @@ export default function AiPanel() {
                       <span>{model ? model.split("/").pop() : "自动"}</span>
                     </div>
                   )}
-                  <div className="msg-body">
-                    {m.content || (streaming && i === chat.length - 1 ? "…" : "")}
-                  </div>
+                  {m.role === "assistant" && !(streaming && i === chat.length - 1) ? (
+                    <div className="ai-md-wrap">
+                      <AiMarkdown text={m.content} />
+                    </div>
+                  ) : (
+                    <div className="msg-body">
+                      {m.content || (streaming && i === chat.length - 1 ? "…" : "")}
+                    </div>
+                  )}
                 </div>
               ))}
               {tools.length > 0 && (

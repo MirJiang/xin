@@ -359,6 +359,17 @@ mod tests {
     }
 
     #[test]
+    fn markdown_tables_tasks_and_footnotes() {
+        let html = md_to_html(
+            "| 名称 | 数量 |\n| --- | ---: |\n| 苹果 | 2 |\n\n- [x] 完成\n- [ ] 未完成\n\n脚注[^1]\n\n[^1]: 说明\n",
+        );
+        assert!(html.contains("<table>"), "{html}");
+        assert!(html.contains("type=\"checkbox\""), "{html}");
+        assert!(html.contains("脚注"), "{html}");
+        assert!(html.contains("footnote"), "{html}");
+    }
+
+    #[test]
     fn unterminated_fence_does_not_panic() {
         let html = md_to_html("```rust\nfn main() {}\n");
         assert!(html.contains("rust"));
