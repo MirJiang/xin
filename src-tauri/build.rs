@@ -28,5 +28,9 @@ fn main() {
     // Surface the build in `server_status` / `serverInfo.version`.
     println!("cargo:rustc-env=XIN_BUILD_ID={}", build_id());
     println!("cargo:rerun-if-changed=../.git/HEAD");
+    // Update source/pubkey are compiled in with `option_env!`; without these Cargo would
+    // reuse a cached build when CI variables change and ship a binary without the key.
+    println!("cargo:rerun-if-env-changed=XIN_UPDATE_ENDPOINT");
+    println!("cargo:rerun-if-env-changed=XIN_UPDATE_PUBKEY");
     tauri_build::build()
 }

@@ -75,8 +75,11 @@ args: ["/c", "C:\\VibeCodingProject\\xin\\scripts\\xin-mcp.cmd"]
 校验 Ed25519 签名 → 校验 SHA-256/size → 只接受 `xin.exe` + `xin-mcp.exe` → 暂存到
 `%LOCALAPPDATA%\xin\updates\`。替换前备份 `.bak`；替换/重启/**启动后健康检查**失败会自动
 还原旧版本并把结果写到 `last-result.json`（关于页显示上次失败）。还有 NSIS 每用户安装器
-（`pnpm tauri build`，无需管理员；未做 Authenticode）。未配置 `XIN_UPDATE_ENDPOINT` /
-`XIN_UPDATE_PUBKEY` 时按钮会明确提示；`Program Files` 等受保护目录请用安装器。
+（`pnpm tauri build`，无需管理员；未做 Authenticode）。GitHub Release 构建自带更新源：
+仓库变量 `XIN_UPDATE_ENDPOINT` / `XIN_UPDATE_PUBKEY` 编译进二进制，`latest.json` 由 CI 用
+`XIN_UPDATE_SIGNING_KEY` 签名并与安装包一起发布，客户端固定拉
+`https://github.com/MirJiang/xin/releases/latest/download/latest.json`；本地/未注入时按钮会明确提示。
+`Program Files` 等受保护目录请用安装器。
 生成密钥、打包、签清单见 [docs/UPDATE.md](docs/UPDATE.md)；实测见
 [更新器 v9 报告](docs/更新器-v9-左下角入口与更新弹窗-验证报告.md)。
 更新器已冻结；明确不做双阶段健康标记、周期检查、Authenticode、静默安装等，见

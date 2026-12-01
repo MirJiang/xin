@@ -46,6 +46,18 @@ pnpm build:installer
 - 未做 Authenticode（按决定），首次运行可能有 SmartScreen “未知发布者”；
 - `Program Files`/perMachine 不在自更新范围；更新器会明确报错，请用安装器或手动替换。
 
+## 2.6 GitHub Releases 更新通道（当前采用的主流做法）
+
+- 客户端固定拉：`https://github.com/MirJiang/xin/releases/latest/download/latest.json`；
+- 每次发版，`.github/workflows/release.yml` 会：
+  1) 用仓库变量 `XIN_UPDATE_ENDPOINT` / `XIN_UPDATE_PUBKEY` 编译（公钥编进二进制、endpoint 作为默认值）；
+  2) 打完 `xin-v<tag>-win64.zip` 后用 `scripts/update-sign.cjs` 签出 `latest.json`（url 指向本 tag 的 zip）；
+  3) 把 `latest.json` 和安装包/zip 一起发布到该 tag 的 GitHub Release。
+- 私钥只在仓库 Secret `XIN_UPDATE_SIGNING_KEY`（内容 = `update-key.json` 原文）里，供 CI 签名；
+  本机备份在 `%USERPROFILE%\.xin\update-key.json`（**丢失后无法再签新版本，务必备份**）。
+- `releases/latest` 会自动跳过 draft / prerelease；仓库是 public，客户端不需要任何鉴权。
+- 国内拉 GitHub 如果变慢，后续可以把 endpoint 换成对象存储/CDN（清单格式不变，换 host 需重新构建）。
+
 ## 3. 打包与签名 0.2.0
 
 ```pwsh
