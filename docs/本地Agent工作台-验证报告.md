@@ -66,7 +66,7 @@
 - `pnpm exec tsc --noEmit`：通过。
 - `pnpm build`：通过。
 - `cargo check --lib` / `--all-targets`：通过。
-- `cargo test --lib`：**92 passed / 0 failed / 1 ignored**（新增 7 个 agent 适配器/能力矩阵/刷新/上下文包测试）。
+- `cargo test --lib`：**93 passed / 0 failed / 1 ignored**（新增 8 个 agent 适配器/能力矩阵/刷新/上下文包测试）。
 - `pnpm tauri build --no-bundle`：本轮重新构建 release。
 
 ## 5. 已知边界

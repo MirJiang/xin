@@ -205,6 +205,7 @@ fn dispatch(
             Ok(Value::Null)
         }
         "due_tasks" => Ok(json!(c.due_tasks()?)),
+        "agent_catalog" => Ok(json!(local_agent::catalog())),
         "agent_discover" => {
             let items = local_agent::discover(&c.cfg.agents.items);
             c.cfg.agents.items = items;

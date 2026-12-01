@@ -12,69 +12,143 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const CANDIDATES: &[&str] = &[
-    "claude",
-    "opencode",
-    "codex",
-    "gemini",
-    "cursor-agent",
-    "aider",
-    "qwen",
-    "dsh",
+pub struct AgentSpec {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub binaries: &'static [&'static str],
+    pub tagline: &'static str,
+    pub install: &'static str,
+    pub docs: &'static str,
+    /// claude | opencode | codex | gemini | cursor | text | none
+    pub family: &'static str,
+    /// family=text 时，prompt 前面的参数（prompt 追加在最后）
+    pub args: &'static [&'static str],
+}
+
+/// 主流本地 agent 目录。发现的二进制按 binaries 匹配；没有对应 headless 适配器的标 family=none（仅识别）。
+pub const AGENT_SPECS: &[AgentSpec] = &[
+    AgentSpec { key: "claude", name: "Claude Code", binaries: &["claude"], tagline: "Anthropic · 长任务 / 工具调用", install: "npm i -g @anthropic-ai/claude-code", docs: "https://docs.anthropic.com/en/docs/claude-code", family: "claude", args: &[] },
+    AgentSpec { key: "codex", name: "Codex CLI", binaries: &["codex"], tagline: "OpenAI · 代码执行", install: "npm i -g @openai/codex", docs: "https://github.com/openai/codex", family: "codex", args: &[] },
+    AgentSpec { key: "gemini", name: "Gemini CLI", binaries: &["gemini"], tagline: "Google · 长上下文", install: "npm i -g @google/gemini-cli", docs: "https://github.com/google-gemini/gemini-cli", family: "gemini", args: &[] },
+    AgentSpec { key: "opencode", name: "OpenCode", binaries: &["opencode"], tagline: "开源 · 多模型", install: "npm i -g opencode-ai", docs: "https://opencode.ai", family: "opencode", args: &[] },
+    AgentSpec { key: "cursor", name: "Cursor Agent", binaries: &["cursor-agent"], tagline: "Cursor · 编辑器 agent", install: "curl https://cursor.com/install -fsS | bash", docs: "https://cursor.com/cli", family: "cursor", args: &[] },
+    AgentSpec { key: "qwen", name: "Qwen Code", binaries: &["qwen"], tagline: "通义 · 代码", install: "npm i -g @qwen-code/qwen-code", docs: "https://github.com/QwenLM/qwen-code", family: "gemini", args: &[] },
+    AgentSpec { key: "aider", name: "Aider", binaries: &["aider"], tagline: "终端结对编程", install: "pip install aider-chat", docs: "https://aider.chat", family: "text", args: &["--yes", "--no-auto-commits", "--message"] },
+    AgentSpec { key: "goose", name: "Goose", binaries: &["goose"], tagline: "Block · 本地自动化", install: "brew install block-goose-cli", docs: "https://block.github.io/goose", family: "text", args: &["run", "-t"] },
+    AgentSpec { key: "crush", name: "Crush", binaries: &["crush"], tagline: "Charm · 终端编码", install: "go install github.com/charmbracelet/crush@latest", docs: "https://github.com/charmbracelet/crush", family: "none", args: &[] },
+    AgentSpec { key: "amp", name: "Amp", binaries: &["amp"], tagline: "Sourcegraph · 编码代理", install: "npm i -g @sourcegraph/amp", docs: "https://ampcode.com", family: "text", args: &["-x"] },
+    AgentSpec { key: "droid", name: "Factory Droid", binaries: &["droid"], tagline: "Factory · 工程代理", install: "curl -fsSL https://app.factory.ai/cli | sh", docs: "https://docs.factory.ai", family: "text", args: &["exec"] },
+    AgentSpec { key: "copilot", name: "GitHub Copilot CLI", binaries: &["copilot"], tagline: "GitHub · Copilot CLI", install: "npm i -g @github/copilot", docs: "https://github.com/github/copilot-cli", family: "text", args: &["-p"] },
+    AgentSpec { key: "q", name: "Amazon Q Developer", binaries: &["q"], tagline: "AWS · Q Developer", install: "brew install aws/tap/q", docs: "https://aws.amazon.com/q/developer", family: "text", args: &["chat", "--no-interactive"] },
+    AgentSpec { key: "junie", name: "JetBrains Junie", binaries: &["junie"], tagline: "JetBrains · Junie", install: "npm i -g @jetbrains/junie", docs: "https://www.jetbrains.com/junie", family: "text", args: &["-p"] },
+    AgentSpec { key: "auggie", name: "Augment Auggie", binaries: &["auggie"], tagline: "Augment · 代码代理", install: "npm i -g @augmentcode/auggie", docs: "https://docs.augmentcode.com", family: "text", args: &["-p"] },
+    AgentSpec { key: "cody", name: "Sourcegraph Cody", binaries: &["cody"], tagline: "Sourcegraph · Cody", install: "npm i -g @sourcegraph/cody", docs: "https://sourcegraph.com/cody", family: "text", args: &["chat", "-m"] },
+    AgentSpec { key: "tabnine", name: "Tabnine CLI", binaries: &["tabnine"], tagline: "Tabnine · 私有部署", install: "npm i -g @tabnine/cli", docs: "https://www.tabnine.com", family: "none", args: &[] },
+    AgentSpec { key: "codebuddy", name: "腾讯 CodeBuddy", binaries: &["codebuddy"], tagline: "腾讯 · CodeBuddy", install: "npm i -g @tencent-ai/codebuddy", docs: "https://copilot.tencent.com", family: "text", args: &["-p"] },
+    AgentSpec { key: "trae", name: "字节 Trae Agent", binaries: &["trae-agent", "trae"], tagline: "字节 · Trae Agent", install: "pip install trae-agent", docs: "https://github.com/bytedance/trae-agent", family: "text", args: &["-p"] },
+    AgentSpec { key: "qoder", name: "阿里 Qoder", binaries: &["qoder"], tagline: "阿里 · Qoder", install: "curl -fsSL https://qoder.com/install | bash", docs: "https://qoder.com", family: "text", args: &["-p"] },
+    AgentSpec { key: "kimi", name: "Moonshot Kimi CLI", binaries: &["kimi"], tagline: "Moonshot · Kimi CLI", install: "npm i -g @moonshot-ai/kimi-cli", docs: "https://github.com/MoonshotAI/kimi-cli", family: "text", args: &["-p"] },
+    AgentSpec { key: "grok", name: "xAI Grok CLI", binaries: &["grok"], tagline: "xAI · Grok CLI", install: "npm i -g @vibe-kit/grok-cli", docs: "https://github.com/superagent-ai/grok-cli", family: "text", args: &["-p"] },
+    AgentSpec { key: "vibe", name: "Mistral Vibe", binaries: &["vibe"], tagline: "Mistral · Vibe", install: "pip install mistral-vibe", docs: "https://github.com/mistralai/mistral-vibe", family: "text", args: &["-p"] },
+    AgentSpec { key: "iflow", name: "iFlow CLI", binaries: &["iflow"], tagline: "心流 · iFlow", install: "npm i -g @iflow-ai/iflow-cli", docs: "https://github.com/iflow-ai/iflow-cli", family: "gemini", args: &[] },
+    AgentSpec { key: "codegeex", name: "智谱 CodeGeeX", binaries: &["codegeex"], tagline: "智谱 · CodeGeeX", install: "pip install codegeex", docs: "https://codegeex.cn", family: "text", args: &["-p"] },
+    AgentSpec { key: "cline", name: "Cline CLI", binaries: &["cline"], tagline: "Cline · 终端/IDE", install: "npm i -g cline", docs: "https://cline.bot", family: "text", args: &["-p"] },
+    AgentSpec { key: "roo", name: "Roo Code", binaries: &["roo"], tagline: "Roo Code · 多模型", install: "npm i -g @roocode/cli", docs: "https://roocode.com", family: "none", args: &[] },
+    AgentSpec { key: "kilo", name: "Kilo Code", binaries: &["kilo"], tagline: "Kilo Code · 开源", install: "npm i -g @kilocode/cli", docs: "https://kilocode.ai", family: "text", args: &["-p"] },
+    AgentSpec { key: "continue", name: "Continue CLI", binaries: &["cn", "continue"], tagline: "Continue · 可配置", install: "npm i -g @continuedev/cli", docs: "https://continue.dev", family: "text", args: &["-p"] },
+    AgentSpec { key: "openhands", name: "OpenHands", binaries: &["openhands", "opendevin"], tagline: "OpenHands · 自主代理", install: "pip install openhands-ai", docs: "https://github.com/All-Hands-AI/OpenHands", family: "none", args: &[] },
+    AgentSpec { key: "sweagent", name: "SWE-agent", binaries: &["swe-agent", "sweagent"], tagline: "SWE-agent · 修 issue", install: "pip install sweagent", docs: "https://github.com/SWE-agent/SWE-agent", family: "none", args: &[] },
+    AgentSpec { key: "plandex", name: "Plandex", binaries: &["plandex"], tagline: "Plandex · 大任务", install: "curl -sL https://plandex.ai/install.sh | bash", docs: "https://plandex.ai", family: "text", args: &["tell"] },
+    AgentSpec { key: "mentat", name: "Mentat", binaries: &["mentat"], tagline: "Mentat · 终端编码", install: "pip install mentat", docs: "https://github.com/AbanteAI/mentat", family: "text", args: &[] },
+    AgentSpec { key: "interpreter", name: "Open Interpreter", binaries: &["interpreter"], tagline: "Open Interpreter · 本机执行", install: "pip install open-interpreter", docs: "https://github.com/OpenInterpreter/open-interpreter", family: "text", args: &["-p"] },
+    AgentSpec { key: "gpt-engineer", name: "GPT Engineer", binaries: &["gpt-engineer"], tagline: "GPT Engineer · 生成项目", install: "pip install gpt-engineer", docs: "https://github.com/AntonOsika/gpt-engineer", family: "text", args: &[] },
+    AgentSpec { key: "smol", name: "Smol Developer", binaries: &["smol"], tagline: "Smol Developer · 轻量生成", install: "pip install smol-developer", docs: "https://github.com/smol-ai/developer", family: "text", args: &[] },
+    AgentSpec { key: "devika", name: "Devika", binaries: &["devika"], tagline: "Devika · 自主开发", install: "pip install devika", docs: "https://github.com/stitionai/devika", family: "none", args: &[] },
+    AgentSpec { key: "autocoderover", name: "AutoCodeRover", binaries: &["autocoderover"], tagline: "AutoCodeRover · 自动修复", install: "pip install autocoderover", docs: "https://github.com/nus-apr/auto-code-rover", family: "none", args: &[] },
+    AgentSpec { key: "sgpt", name: "ShellGPT", binaries: &["sgpt"], tagline: "ShellGPT · 终端助手", install: "pip install shell-gpt", docs: "https://github.com/TheR1D/shell_gpt", family: "text", args: &[] },
+    AgentSpec { key: "dsh", name: "DeepSeek Harness", binaries: &["dsh"], tagline: "DeepSeek Harness", install: "dsh", docs: "https://github.com/deepseek-ai", family: "none", args: &[] },
+    AgentSpec { key: "openclaw", name: "OpenClaw", binaries: &["openclaw"], tagline: "OpenClaw · 开源代理", install: "npm i -g openclaw", docs: "https://github.com/openclaw", family: "none", args: &[] },
 ];
 
-const SYSTEM_PROMPT: &str = "你在 Xin 桌面应用中运行。你有 xin MCP 工具（读页面、写文档、项目分析）；需要人工确认的步骤会提示用户去 Xin 的『项目分析』页操作。回答用中文，动作前先说一句要做什么。如果用户让你分析项目：先 list_projects / scan_project，读关键文件后用 propose_modules 提交业务模块，然后停下让用户去 Xin 确认，不要自己确认；确认后再逐模块 save_module_analysis 并写文档。";
+#[derive(Serialize, Clone)]
+pub struct CatalogAgent {
+    pub key: String,
+    pub name: String,
+    pub tagline: String,
+    pub install: String,
+    pub docs: String,
+    pub chat: bool,
+    pub experimental: bool,
+}
+
+fn spec_for(kind: &str) -> Option<&'static AgentSpec> {
+    AGENT_SPECS.iter().find(|s| s.key == kind)
+}
+
+fn kind_of(name: &str) -> String {
+    let path = Path::new(name);
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_else(|| name.to_ascii_lowercase());
+    for spec in AGENT_SPECS {
+        for bin in spec.binaries {
+            if stem == *bin || (bin.len() >= 5 && stem.contains(bin)) {
+                return spec.key.to_string();
+            }
+        }
+    }
+    stem
+}
+
+fn display_name(kind: &str) -> String {
+    spec_for(kind)
+        .map(|s| s.name.to_string())
+        .unwrap_or_else(|| kind.to_string())
+}
+
+fn family_of(kind: &str) -> &'static str {
+    spec_for(kind).map(|s| s.family).unwrap_or("none")
+}
+
+fn chat_supported(kind: &str) -> bool {
+    matches!(family_of(kind), "claude" | "opencode" | "codex" | "gemini" | "cursor" | "text")
+}
+
+fn is_experimental(kind: &str) -> bool {
+    matches!(family_of(kind), "codex" | "gemini" | "cursor" | "text")
+}
+
+pub fn catalog() -> Vec<CatalogAgent> {
+    AGENT_SPECS
+        .iter()
+        .map(|s| CatalogAgent {
+            key: s.key.to_string(),
+            name: s.name.to_string(),
+            tagline: s.tagline.to_string(),
+            install: s.install.to_string(),
+            docs: s.docs.to_string(),
+            chat: matches!(s.family, "claude" | "opencode" | "codex" | "gemini" | "cursor" | "text"),
+            experimental: matches!(s.family, "codex" | "gemini" | "cursor" | "text"),
+        })
+        .collect()
+}
+
+fn candidate_names() -> Vec<&'static str> {
+    let mut names = Vec::new();
+    for spec in AGENT_SPECS {
+        names.extend_from_slice(spec.binaries);
+    }
+    names
+}
+
+const SYSTEM_PROMPT: &str = "你在 Xin 桌面应用中运行。你有 xin MCP 工具（读页面、写文档、项目分析）；需要人工确认的步骤会提示用户去 Xin 的『项目』页操作。回答用中文，动作前先说一句要做什么。如果用户让你分析项目：先 list_projects / scan_project，读关键文件后用 propose_modules 提交业务模块，然后停下让用户去 Xin 确认，不要自己确认；确认后再逐模块 save_module_analysis 并写文档。";
 
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
-}
-
-fn kind_of(name: &str) -> String {
-    let n = name.to_ascii_lowercase();
-    if n.contains("claude") {
-        "claude".into()
-    } else if n.contains("opencode") {
-        "opencode".into()
-    } else if n.contains("codex") {
-        "codex".into()
-    } else if n.contains("gemini") {
-        "gemini".into()
-    } else if n.contains("cursor") {
-        "cursor".into()
-    } else if n.contains("aider") {
-        "aider".into()
-    } else if n.contains("qwen") {
-        "qwen".into()
-    } else if n.contains("dsh") {
-        "dsh".into()
-    } else {
-        n
-    }
-}
-
-fn display_name(kind: &str) -> String {
-    match kind {
-        "claude" => "Claude Code".into(),
-        "opencode" => "OpenCode".into(),
-        "codex" => "Codex".into(),
-        "gemini" => "Gemini CLI".into(),
-        "cursor" => "Cursor Agent".into(),
-        "aider" => "Aider".into(),
-        "qwen" => "Qwen CLI".into(),
-        "dsh" => "DeepSeek Harness".into(),
-        other => other.into(),
-    }
-}
-
-fn chat_supported(kind: &str) -> bool {
-    matches!(kind, "claude" | "opencode" | "codex" | "gemini" | "qwen" | "cursor")
-}
-
-fn is_experimental(kind: &str) -> bool {
-    matches!(kind, "codex" | "gemini" | "qwen" | "cursor")
 }
 
 fn fnv(path: &str) -> u32 {
@@ -111,6 +185,34 @@ fn search_roots() -> Vec<PathBuf> {
         out.push(home.join(".bun").join("bin"));
         out.push(home.join(".volta").join("bin"));
         out.push(home.join(".npm-global").join("bin"));
+        out.push(home.join(".local").join("share").join("pnpm"));
+        out.push(home.join(".deno").join("bin"));
+        out.push(home.join("go").join("bin"));
+        out.push(home.join("scoop").join("shims"));
+        // Windows pip --user: %APPDATA%\Python\Python3xx\Scripts
+        for base in [&appdata, &local] {
+            if let Some(base) = base {
+                let py = base.join("Python");
+                if let Ok(rd) = std::fs::read_dir(py) {
+                    for e in rd.flatten() {
+                        let p = e.path();
+                        out.push(p.join("Scripts"));
+                    }
+                }
+                let progs = base.join("Programs").join("Python");
+                if let Ok(rd) = std::fs::read_dir(progs) {
+                    for e in rd.flatten() {
+                        let p = e.path();
+                        out.push(p.join("Scripts"));
+                    }
+                }
+            }
+        }
+    }
+    out.push(PathBuf::from(r"C:\ProgramData\chocolatey\bin"));
+    if cfg!(not(windows)) {
+        out.push(PathBuf::from("/opt/homebrew/bin"));
+        out.push(PathBuf::from("/usr/local/bin"));
     }
     let mut seen = std::collections::HashSet::new();
     out.retain(|p| seen.insert(p.to_string_lossy().to_ascii_lowercase()));
@@ -253,8 +355,9 @@ pub fn refresh_flags(items: &mut [AgentInfo]) {
 }
 
 /// Discover installed agent CLIs. Manual entries are preserved even when not found now.
-pub fn discover(existing: &[AgentInfo]) -> Vec<AgentInfo> {    let mut found: Vec<AgentInfo> = Vec::new();
-    for name in CANDIDATES {
+pub fn discover(existing: &[AgentInfo]) -> Vec<AgentInfo> {
+    let mut found: Vec<AgentInfo> = Vec::new();
+    for name in candidate_names() {
         for path in find_candidates(name) {
             if let Some(mut info) = probe_path(&path) {
                 if existing.iter().any(|a| {
@@ -994,6 +1097,48 @@ fn cursor_cmd(req: &TurnReq) -> Command {
     cmd
 }
 
+fn text_cmd(req: &TurnReq, args: &[&str]) -> Command {
+    let mut cmd = command_for(Path::new(&req.agent.path));
+    cmd.args(args).arg(&req.prompt);
+    cmd
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                while let Some(&n) = chars.peek() {
+                    chars.next();
+                    if n.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+                continue;
+            }
+        }
+        if c != '\r' {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn parse_text_line(line: &str, st: &mut ParseState) -> Vec<Event> {
+    let text = strip_ansi(line);
+    let text = text.trim_end();
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    st.text.push_str(text);
+    st.text.push('\n');
+    let mut out = Event::new("delta");
+    out.text = format!("{text}\n");
+    vec![out]
+}
+
 fn run_stream(
     mut cmd: Command,
     req: &TurnReq,
@@ -1112,15 +1257,20 @@ pub fn start_turn(
     }
     let extra_dirs = context_pack(&mut req);
     let (cmd, parse, cleanup): (Command, fn(&str, &mut ParseState) -> Vec<Event>, Option<PathBuf>) =
-        match req.agent.kind.as_str() {
+        match family_of(&req.agent.kind) {
             "claude" => {
                 let mcp = if req.with_mcp { write_mcp_config(&req.stream_id) } else { None };
                 (claude_cmd(&req, &mcp, &extra_dirs), parse_claude_line, mcp)
             }
             "opencode" => (opencode_cmd(&req), parse_opencode_line, None),
             "codex" => (codex_cmd(&req), parse_codex_line, None),
-            "gemini" | "qwen" => (gemini_cmd(&req), parse_gemini_line, None),
+            "gemini" => (gemini_cmd(&req), parse_gemini_line, None),
             "cursor" => (cursor_cmd(&req), parse_claude_line, None),
+            "text" => {
+                let spec = spec_for(&req.agent.kind)
+                    .ok_or_else(|| format!("没有 {} 的命令模板", req.agent.name))?;
+                (text_cmd(&req, spec.args), parse_text_line, None)
+            }
             _ => return Err(format!("暂不支持在 Xin 里对话：{}", req.agent.name)),
         };
     run_stream(cmd, &req, emit, parse, cleanup)
@@ -1229,10 +1379,14 @@ mod tests {
         assert!(chat_supported("claude"));
         assert!(chat_supported("opencode"));
         assert!(chat_supported("codex"));
-        assert!(!chat_supported("aider"));
+        assert!(chat_supported("aider"));
+        assert!(chat_supported("goose"));
+        assert!(chat_supported("copilot"));
+        assert!(!chat_supported("tabnine"));
         assert!(!is_experimental("claude"));
         assert!(!is_experimental("opencode"));
         assert!(is_experimental("gemini"));
+        assert!(is_experimental("aider"));
     }
 
     #[test]
@@ -1272,6 +1426,16 @@ mod tests {
         assert!(dirs.iter().any(|d| d.to_string_lossy() == root.to_string_lossy()));
         assert!(dirs.iter().any(|d| d.to_string_lossy() == dir));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn catalog_is_broad_and_maps_short_binaries() {
+        let c = catalog();
+        assert!(c.len() >= 30, "catalog should cover mainstream CLIs");
+        assert!(c.iter().filter(|x| x.chat).count() >= 20, "at least 20 chat templates");
+        assert_eq!(kind_of(r"C:\tools\q.exe"), "q");
+        assert_eq!(kind_of(r"C:\tools\cursor-agent.exe"), "cursor");
+        assert_eq!(kind_of(r"C:\tools\gpt-engineer.exe"), "gpt-engineer");
     }
 
     #[test]

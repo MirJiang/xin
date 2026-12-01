@@ -140,6 +140,11 @@ pub fn due_tasks(ctx: Ctx) -> Result<Vec<Value>, String> {
 // ---------- local agents (discovery + chat) ----------
 
 #[tauri::command]
+pub fn agent_catalog() -> Vec<local_agent::CatalogAgent> {
+    local_agent::catalog()
+}
+
+#[tauri::command]
 pub fn agent_discover(ctx: Ctx) -> Result<Value, String> {
     let mut c = lock(&ctx)?;
     let items = local_agent::discover(&c.cfg.agents.items);
@@ -936,7 +941,7 @@ pub fn all() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         favorites_list,
         view_create, view_delete,
         agent_discover, agent_add, agent_remove, agent_set_default, agent_chat, agent_cancel,
-        agent_models,        agent_session_open, agent_session_get, agent_session_new, agent_session_set_external,
+        agent_models, agent_catalog,        agent_session_open, agent_session_get, agent_session_new, agent_session_set_external,
         agent_append, agent_sessions, agent_clear,
         project_list, project_add, project_update, project_remove,
         analysis_latest_run, analysis_get_run, analysis_confirm_modules, analysis_project_docs,

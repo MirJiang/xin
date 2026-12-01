@@ -66,6 +66,16 @@ export interface AgentSettings {
   items: AgentInfo[];
 }
 
+export interface CatalogAgent {
+  key: string;
+  name: string;
+  tagline: string;
+  install: string;
+  docs: string;
+  chat: boolean;
+  experimental: boolean;
+}
+
 export interface AgentMessage {
   role: string;
   content: string;
@@ -586,6 +596,7 @@ export const api = {
   viewDelete: (id: number) => call<void>("view_delete", { id }),
 
   // local agents (discovery + chat)
+  agentCatalog: () => call<CatalogAgent[]>("agent_catalog"),
   agentDiscover: () => call<AgentSettings>("agent_discover"),
   agentAdd: (path: string) => call<AgentSettings>("agent_add", { path }),
   agentRemove: (id: string) => call<AgentSettings>("agent_remove", { id }),

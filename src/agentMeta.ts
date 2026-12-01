@@ -12,7 +12,19 @@ const TONES: Record<string, AgentTone> = {
 };
 
 export function agentTone(kind: string): AgentTone {
-  return TONES[kind] ?? { bg: "var(--field)", fg: "var(--ink-soft)" };
+  const known = TONES[kind];
+  if (known) return known;
+  const extra: AgentTone[] = [
+    { bg: "#F3EFE8", fg: "#8A6A46" },
+    { bg: "#EAF1EC", fg: "#4F6B5A" },
+    { bg: "#EAF0F4", fg: "#385463" },
+    { bg: "#EFEDF8", fg: "#5F5480" },
+    { bg: "#F7EDEF", fg: "#8A5561" },
+    { bg: "#E9F0FE", fg: "#2563EB" },
+  ];
+  let h = 0;
+  for (const ch of kind) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return extra[h % extra.length];
 }
 
 export function agentMark(kind: string): string {

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { Bot, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Bot, ExternalLink, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { api } from "../api";
-import type { AgentSettings } from "../api";
+import type { AgentSettings, CatalogAgent } from "../api";
 import { useApp } from "../store";
 import { confirmDialog } from "../confirm";
 import { agentMark, agentTagline, agentTone } from "../agentMeta";
@@ -12,8 +12,11 @@ export default function LocalAgents() {
   const [busy, setBusy] = useState(false);
   const [path, setPath] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
+  const [catalog, setCatalog] = useState<CatalogAgent[]>([]);
   const items = config?.agents?.items ?? [];
   const def = config?.agents?.default ?? "";
+  const installedKinds = new Set(items.map((a) => a.kind));
+  const otherCatalog = catalog.filter((c) => !installedKinds.has(c.key));
 
   const apply = (a: AgentSettings) => {
     const c = useApp.getState().config;
@@ -37,6 +40,10 @@ export default function LocalAgents() {
   useEffect(() => {
     if ((config?.agents?.items?.length ?? 0) === 0) void refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    void api.agentCatalog().then(setCatalog).catch(() => {});
   }, []);
 
   const add = async () => {
@@ -79,8 +86,8 @@ export default function LocalAgents() {
           <div>
             <h3>本机 Agent</h3>
             <p className="muted small">
-              自动发现 Claude Code / OpenCode / Codex / Gemini CLI / Cursor Agent / Qwen Code，在 AI 页签里选着用。
-              登录、模型、额度都在 agent 自己那边，Xin 不代管；Claude Code 会自动接入 Xin 的 MCP 工具。
+              支持 {catalog.length || 40} 个主流 CLI，已发现 {items.length} 个。下面的“支持列表”可以看安装命令；
+              安装后点「重新扫描」就会出现在上面。登录、模型、额度都在 agent 自己那边。
             </p>
           </div>
           <button className="btn-ghost" onClick={refresh} disabled={busy}>
@@ -140,6 +147,49 @@ export default function LocalAgents() {
             </div>
           );
         })}
+
+        {otherCatalog.length > 0 && (
+          <div className="agent-catalog">
+            <div className="agent-catalog-head">
+              <b>支持列表</b>
+              <span className="muted small">{otherCatalog.length} 个未安装</span>
+            </div>
+            {otherCatalog.map((c) => {
+              const tone = agentTone(c.key);
+              return (
+                <div className="agent-catalog-row" key={c.key}>
+                  <span className="agent-mark" style={{ background: tone.bg, color: tone.fg }}>
+                    {agentMark(c.key)}
+                  </span>
+                  <div className="agent-catalog-main">
+                    <div className="agent-name">
+                      <b>{c.name}</b>
+                      <span className="agent-chip">未安装</span>
+                      <span className={"agent-chip" + (c.chat ? " ok" : "")}>
+                        {c.chat ? (c.experimental ? "实验可对话" : "可对话") : "仅识别"}
+                      </span>
+                    </div>
+                    <div className="agent-catalog-tagline">{c.tagline}</div>
+                    <code className="agent-install" title={c.install}>
+                      {c.install}
+                    </code>
+                  </div>
+                  {c.docs && (
+                    <a
+                      className="agent-docs"
+                      href={c.docs}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="打开文档"
+                    >
+                      <ExternalLink size={13} />
+                    </a>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         <div className="agent-add">
           <input
