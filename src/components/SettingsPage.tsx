@@ -14,7 +14,6 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import type { McpStatus } from "../api";
 import { useApp } from "../store";
 import { useUpdate } from "../update";
 import { THEME_MODES, setThemeMode, useThemeState } from "../theme";
@@ -75,10 +74,8 @@ export default function SettingsPage({ onWorkspace }: { onWorkspace: () => void 
   const [sec, setSec] = useState<SecKey>((settingsSec as SecKey) || "general");
   const theme = useThemeState();
   const [busy, setBusy] = useState<string | null>(null);
-  const [appInfo, setAppInfo] = useState<{ version: string; build: string } | null>(null);
+  const [version, setVersion] = useState<string>("");
   const [lastUpdate, setLastUpdate] = useState<UpdateLast | null>(null);
-  /** MCP 版本诊断：暂存副本 / 安装目录 / 运行中的进程 */
-  const [mcp, setMcp] = useState<McpStatus | null>(null);
   const [updMsg, setUpdMsg] = useState("");
   const [updErr, setUpdErr] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -86,22 +83,13 @@ export default function SettingsPage({ onWorkspace }: { onWorkspace: () => void 
   const updInfo = useUpdate((s) => s.info);
 
   useEffect(() => {
-    // app_paths 会顺带刷新暂存副本；先等它完成，mcp_status 才读得到最新 marker。
+    // app_paths 顺带刷新暂存副本；关于页只用版本号。
     api
       .appPaths()
-      .then((p) => {
-        setAppInfo({ version: p.version, build: p.build });
-        return api.mcpStatus();
-      })
-      .then(setMcp)
+      .then((p) => setVersion(p.version))
       .catch(() => {});
     api.updateLastResult().then(setLastUpdate).catch(() => {});
   }, []);
-
-  // 每次切到「关于」都重新看一眼：运行中的 MCP 可能在别处重连过。
-  useEffect(() => {
-    if (sec === "about") api.mcpStatus().then(setMcp).catch(() => {});
-  }, [sec]);
 
   const close = () => set({ view: "editor", settingsSec: null });
 
@@ -278,22 +266,6 @@ export default function SettingsPage({ onWorkspace }: { onWorkspace: () => void 
     </>
   );
 
-  const mcpVersionText = (b: McpStatus["staged"] | undefined) => {
-    if (!b) return "…";
-    if (b.version) return b.version;
-    if (b.source === "missing") return "未找到";
-    return b.error ? `未知（${b.error}）` : "未知";
-  };
-  const mcpRunningText = () => {
-    if (!mcp) return "…";
-    if (!mcp.running.length) return "未运行";
-    const list = mcp.running
-      .map((r) => `${r.version ?? "未知"}（pid ${r.pid ?? "?"}）`)
-      .join("、");
-    return `${mcp.running.length} 个进程：${list}`;
-  };
-  const mcpSkew = !!mcp?.staged.version && !!appInfo && mcp.staged.version !== appInfo.version;
-
   const about = (
     <>
       <section className="set-card">
@@ -303,49 +275,9 @@ export default function SettingsPage({ onWorkspace }: { onWorkspace: () => void 
         <div className="kv-list">
           <div>
             <span>Xin</span>
-            <b>{appInfo?.version ?? "0.1.0"}</b>
-          </div>
-          <div>
-            <span>构建</span>
-            <b>{appInfo?.build ?? "dev"}</b>
-          </div>
-          <div>
-            <span>许可</span>
-            <b>MIT（自有代码）</b>
-          </div>
-          <div>
-            <span>技术栈</span>
-            <b>Tauri 2 · React · BlockNote</b>
+            <b>{version || "0.1.0"}</b>
           </div>
         </div>
-      </section>
-      <section className="set-card">
-        <div className="set-card-head">
-          <span>MCP 服务</span>
-          <span className="set-card-hint">独立进程 · 更新后新会话生效</span>
-        </div>
-        <div className="kv-list">
-          <div>
-            <span>暂存副本</span>
-            <b>{mcpVersionText(mcp?.staged)}</b>
-          </div>
-          <div>
-            <span>安装目录</span>
-            <b>{mcpVersionText(mcp?.installed)}</b>
-          </div>
-          <div>
-            <span>运行中</span>
-            <b>{mcpRunningText()}</b>
-          </div>
-        </div>
-        <p className="set-note">
-          {mcp?.note ?? "正在读取 MCP 版本…"}
-        </p>
-        {mcpSkew && (
-          <p className="set-note err">
-            暂存副本 {mcp?.staged.version} 与主程序 {appInfo?.version} 不一致：重启 Xin 会自动刷新。
-          </p>
-        )}
       </section>
       <section className="set-card">
         <div className="set-card-head">
@@ -376,15 +308,8 @@ export default function SettingsPage({ onWorkspace }: { onWorkspace: () => void 
           </p>
         )}
         <p className="set-note">
-          更新源与签名公钥由构建配置（XIN_UPDATE_ENDPOINT / XIN_UPDATE_PUBKEY）。
           安装目录需可写；Program Files 等受保护目录请用安装器更新。
         </p>
-      </section>
-      <section className="set-card">
-        <div className="set-card-head">
-          <span>当前工作区</span>
-        </div>
-        <code className="set-path">{ws ?? "（未打开）"}</code>
       </section>
     </>
   );
@@ -403,7 +328,6 @@ export default function SettingsPage({ onWorkspace }: { onWorkspace: () => void 
             <span>{s.label}</span>
           </button>
         ))}
-        <div className="set-nav-foot">本地数据 · 不上云</div>
       </aside>
 
       <section className="set-pane">
