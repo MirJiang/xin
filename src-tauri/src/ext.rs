@@ -127,6 +127,33 @@ pub struct ExtText {
     pub mtime: i64,
 }
 
+/// 大文件（超过 `ext.max_text_mb`）只读打开时返回的索引信息。
+#[derive(Serialize, Debug)]
+pub struct BigFileInfo {
+    pub id: i64,
+    pub name: String,
+    pub path: String,
+    pub bytes: i64,
+    /// 总行数（0 基行号的上限）
+    pub lines: i64,
+    pub enc: String,
+    pub eol: String,
+    pub mtime: i64,
+    /// 大文件一律只读：内容不进编辑器，也不走写回
+    pub read_only: bool,
+}
+
+/// 大文件按行号取回的一批内容（前端虚拟滚动按可视区要）。
+#[derive(Serialize, Debug)]
+pub struct BigFileLines {
+    /// 这一批第一行的 0 基行号
+    pub start: i64,
+    pub lines: Vec<String>,
+    pub total: i64,
+    /// 本批里被截断的超长行数量
+    pub truncated: i64,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct OpenTab {
     /// page | db | ext
@@ -621,19 +648,24 @@ fn encode_text(text: &str, enc: &str) -> Vec<u8> {
             v.extend_from_slice(text.as_bytes());
             v
         }
-        "utf-16le" => {
-            let mut v = vec![0xFF, 0xFE];
-            v.extend_from_slice(&encoding_rs::UTF_16LE.encode(text).0);
-            v
-        }
-        "utf-16be" => {
-            let mut v = vec![0xFE, 0xFF];
-            v.extend_from_slice(&encoding_rs::UTF_16BE.encode(text).0);
-            v
-        }
+        // 注意：encoding_rs 的 `encode()` 用的是该编码的 output encoding，
+        // 而 UTF-16 的 output encoding 是 UTF-8 —— 直接调用会写成「UTF-16 BOM + UTF-8」。
+        // 这里按 UTF-16 码元手工编码。
+        "utf-16le" => utf16_bytes(text, true),
+        "utf-16be" => utf16_bytes(text, false),
         "gb18030" => encoding_rs::GB18030.encode(text).0.into_owned(),
         _ => text.as_bytes().to_vec(),
     }
+}
+
+fn utf16_bytes(text: &str, le: bool) -> Vec<u8> {
+    let mut v = Vec::with_capacity(text.len() * 2);
+    v.push(if le { 0xFF } else { 0xFE });
+    v.push(if le { 0xFE } else { 0xFF });
+    for u in text.encode_utf16() {
+        v.extend_from_slice(&if le { u.to_le_bytes() } else { u.to_be_bytes() });
+    }
+    v
 }
 
 fn detect_eol(bytes: &[u8]) -> String {
@@ -1323,6 +1355,60 @@ impl Core {
     pub fn ext_read(&self, id: i64) -> Result<ExtText, String> {
         read_text(self.db()?, id, self.cfg.ext.max_text_mb)
     }
+    /// 大文件只读打开：建/取稀疏行索引，返回总行数、编码与换行符。
+    /// 只有文本类（text/md/table）能走这条路；它不读全文，也不允许写回。
+    pub fn ext_big_open(&self, id: i64) -> Result<BigFileInfo, String> {
+        let row = refresh(self.db()?, id)?;
+        if row.missing {
+            return Err(format!("EXT_GONE:{}", row.path));
+        }
+        if !is_text_kind(&row.kind) {
+            return Err(format!("EXT_BINARY:{}", row.kind));
+        }
+        let p = path_of(&row.path);
+        let meta = std::fs::metadata(&p).map_err(|e| format!("无法读取文件：{e}"))?;
+        let index = crate::bigfile::index_for(&p)?;
+        let bytes = meta.len() as i64;
+        self.db()?
+            .execute(
+                "UPDATE ext_file SET enc=?2, eol=?3, bytes=?4, read_at=?5, missing=0 WHERE id=?1",
+                params![id, index.enc.as_str(), index.eol.as_str(), bytes, now_ms()],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(BigFileInfo {
+            id,
+            name: row.name,
+            path: row.path,
+            bytes,
+            lines: index.lines as i64,
+            enc: index.enc.clone(),
+            eol: index.eol.clone(),
+            mtime: mtime_ms(&meta),
+            read_only: true,
+        })
+    }
+
+    /// 大文件按 0 基行号取一批行（前端虚拟滚动用）。文件被外部改过会重建索引。
+    pub fn ext_big_lines(&self, id: i64, start: i64, count: i64) -> Result<BigFileLines, String> {
+        let row = refresh(self.db()?, id)?;
+        if row.missing {
+            return Err(format!("EXT_GONE:{}", row.path));
+        }
+        if !is_text_kind(&row.kind) {
+            return Err(format!("EXT_BINARY:{}", row.kind));
+        }
+        let p = path_of(&row.path);
+        let index = crate::bigfile::index_for(&p)?;
+        let start_u = start.max(0) as u64;
+        let count_u = count.clamp(1, crate::bigfile::MAX_BATCH_LINES as i64) as u64;
+        let chunk = crate::bigfile::read_lines(&p, &index, start_u, count_u)?;
+        Ok(BigFileLines {
+            start: start_u.min(index.lines) as i64,
+            lines: chunk.lines,
+            total: index.lines as i64,
+            truncated: chunk.truncated as i64,
+        })
+    }
     pub fn ext_write(
         &self,
         id: i64,
@@ -1458,11 +1544,52 @@ mod tests {
         assert_eq!(enc, "gb18030");
         assert!(!had);
         assert_eq!(text, "会议纪要");
+        // UTF-16：encode_text 必须真的写 UTF-16 字节，而不是 BOM+UTF-8（output encoding 陷阱）
+        let le = utf16_bytes("会议纪要", true);
+        assert_eq!(le[..2], [0xFF, 0xFE]);
+        let (text, enc, had) = decode_text(&le);
+        assert_eq!((text.as_str(), enc.as_str(), had), ("会议纪要", "utf-16le", false));
+        let be = utf16_bytes("会议纪要", false);
+        assert_eq!(be[..2], [0xFE, 0xFF]);
+        assert_eq!(decode_text(&be).0, "会议纪要");
         // BOM 保留
         let mut bom = vec![0xEF, 0xBB, 0xBF];
         bom.extend_from_slice(utf8);
         assert_eq!(decode_text(&bom).1, "utf-8-bom");
         assert_eq!(encode_text("会议纪要", "gb18030").to_vec(), gbk.to_vec());
+    }
+
+    #[test]
+    fn big_open_and_lines_from_core() {
+        let ws = temp_ws("bigcore");
+        let file = ws.join("big.log");
+        let mut body = String::new();
+        for i in 0..1500 {
+            body.push_str(&format!("line {i}\n"));
+        }
+        std::fs::write(&file, &body).unwrap();
+        let db = mem_db();
+        let f = adopt_into(&db, &ws, &ExtSettings::default(), &[file.to_string_lossy().to_string()])
+            .unwrap()
+            .files
+            .remove(0);
+        let core = Core {
+            cfg: crate::core::Config::default(),
+            cfg_path: ws.join("config.json"),
+            db: Some(db),
+            ws: Some(ws.clone()),
+            missing_ws: None,
+            load_error: None,
+        };
+        let info = core.ext_big_open(f.id).unwrap();
+        assert_eq!(info.lines, 1500);
+        assert_eq!(info.enc, "utf-8");
+        assert!(info.read_only);
+        let chunk = core.ext_big_lines(f.id, 511, 3).unwrap();
+        assert_eq!(chunk.total, 1500);
+        assert_eq!(chunk.start, 511);
+        assert_eq!(chunk.lines, vec!["line 511", "line 512", "line 513"]);
+        assert_eq!(chunk.truncated, 0);
     }
 
     #[test]

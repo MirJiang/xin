@@ -118,6 +118,33 @@ pub fn open_default(p: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// 用系统默认浏览器（或邮件程序）打开一个链接。地址必须先过 `preview::external_url`。
+#[cfg(windows)]
+pub fn open_url(url: &str) -> Result<(), String> {
+    use windows::core::HSTRING;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let op = HSTRING::from("open");
+    let target = HSTRING::from(url);
+    let r = unsafe { ShellExecuteW(None, &op, &target, None, None, SW_SHOWNORMAL) };
+    if r.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!("系统没能打开这个链接（ShellExecute={}）", r.0 as isize))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn open_url(url: &str) -> Result<(), String> {
+    let cmd = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    std::process::Command::new(cmd)
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// 在文件管理器里定位（Windows: explorer /select）
 pub fn reveal(p: &Path) -> Result<(), String> {
     #[cfg(windows)]

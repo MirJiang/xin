@@ -119,6 +119,14 @@ fn dispatch(
         "ext_list" => Ok(json!(c.ext_list()?)),
         "ext_meta" => Ok(json!(c.ext_meta(gi(args, "id").ok_or("id required")?)?)),
         "ext_read" => Ok(json!(c.ext_read(gi(args, "id").ok_or("id required")?)?)),
+        // 浏览器调试模式下链接由前端 window.open 直接打开，这里不再开系统程序
+        "open_url" => Err("bridge 模式下链接由浏览器直接打开".into()),
+        "ext_big_open" => Ok(json!(c.ext_big_open(gi(args, "id").ok_or("id required")?)?)),
+        "ext_big_lines" => Ok(json!(c.ext_big_lines(
+            gi(args, "id").ok_or("id required")?,
+            gi(args, "start").ok_or("start required")?,
+            gi(args, "count").ok_or("count required")?,
+        )?)),
         "ext_write" => Ok(json!(c.ext_write(
             gi(args, "id").ok_or("id required")?,
             gs(args, "text").ok_or("text required")?,

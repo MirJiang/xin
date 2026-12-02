@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { installWindowDragZones } from "./windowDrag";
 import {
   Copy,
   FilePlus2,
@@ -57,8 +58,8 @@ type ResizeDir =
   | "SouthWest"
   | "West";
 
+// 顶边不做缩放（那一圈要用来拖动窗口）；顶部两个角仍可缩放
 const RESIZE_GRIPS: { dir: ResizeDir; cls: string }[] = [
-  { dir: "North", cls: "rz-n" },
   { dir: "South", cls: "rz-s" },
   { dir: "West", cls: "rz-w" },
   { dir: "East", cls: "rz-e" },
@@ -80,6 +81,9 @@ function Shell() {
       })
     | null
   >(null);
+
+  // 无边框窗口：顶边一圈、侧栏顶部等 `data-win-drag` 区域统一接管拖动与双击最大化
+  useEffect(() => installWindowDragZones(), []);
 
   const refresh = useCallback(async () => {
     const [folders, pages, dbs, favorites, config, wsFiles, vaults] = await Promise.all([
@@ -785,6 +789,8 @@ function Shell() {
 
   return (
     <div className="shell">
+      {/* 窗口最上面一圈：按下拖动、双击最大化（不是顶栏本身，顶栏自己有一套） */}
+      <div className="win-drag-band" data-win-drag aria-hidden="true" />
       <div className="body">
         <Sidebar
           onOpen={openPage}

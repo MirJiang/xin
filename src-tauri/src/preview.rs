@@ -38,6 +38,33 @@ fn safe_url(url: &str) -> Option<String> {
     }
 }
 
+/// 交给系统浏览器打开的地址：只放行 http(s) 与 mailto，限长、不许有空白/控制字符。
+/// 文档里的链接只会在用户 Ctrl+点击时走到这里，不会让 webview 自己跳转。
+pub fn external_url(raw: &str) -> Result<String, String> {
+    let u = raw.trim();
+    if u.is_empty() || u.len() > 2048 {
+        return Err("链接为空或太长".into());
+    }
+    if u.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("链接里有空格或控制字符".into());
+    }
+    let lower = u.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
+        Ok(u.to_string())
+    } else {
+        Err("只能用浏览器打开 http、https 或 mailto 链接".into())
+    }
+}
+
+/// `md_to_html` 内部用：一个打开的 Link/Image 实际输出成了什么。
+#[derive(Clone, Copy)]
+enum OpenKind {
+    Link,
+    Image,
+    /// 不安全地址，已退化（斜体 / 丢弃），结束标签也要照着退化
+    Plain,
+}
+
 /// 把 Markdown 渲染成可以 `dangerouslySetInnerHTML` 的 HTML（已过滤原始 HTML + 危险链接）。
 pub fn md_to_html(md: &str) -> String {
     let mut opts = Options::empty();
@@ -48,6 +75,10 @@ pub fn md_to_html(md: &str) -> String {
 
     // 处于原始 HTML 块内部时整段丢弃
     let mut in_html_block = 0usize;
+    // 每个 Start(Link/Image) 记下它到底有没有输出：安全的输出 <a>/<img>，不安全的退化成斜体或丢弃。
+    // End 必须按这个记录配对——否则退化的链接会留下错配的 `</em>`，
+    // 真正的 `<a>` 永远关不上，后面整段正文都会变成可点击的链接。
+    let mut open_tags: Vec<OpenKind> = Vec::new();
     let parser = Parser::new_ext(md, opts).filter_map(|ev| match ev {
         Event::Html(_) | Event::InlineHtml(_) => None,
         Event::Start(Tag::HtmlBlock) => {
@@ -60,25 +91,43 @@ pub fn md_to_html(md: &str) -> String {
         }
         _ if in_html_block > 0 => None,
         Event::Start(Tag::Link { link_type, dest_url, title, id }) => match safe_url(&dest_url) {
-            Some(u) => Some(Event::Start(Tag::Link {
-                link_type,
-                dest_url: CowStr::from(u),
-                title,
-                id,
-            })),
-            None => Some(Event::Start(Tag::Emphasis)), // 不安全链接退化成斜体文本
+            Some(u) => {
+                open_tags.push(OpenKind::Link);
+                Some(Event::Start(Tag::Link {
+                    link_type,
+                    dest_url: CowStr::from(u),
+                    title,
+                    id,
+                }))
+            }
+            None => {
+                open_tags.push(OpenKind::Plain);
+                Some(Event::Start(Tag::Emphasis)) // 不安全链接退化成斜体文本
+            }
         },
-        Event::End(TagEnd::Link) => Some(Event::End(TagEnd::Emphasis)),
+        Event::End(TagEnd::Link) => match open_tags.pop() {
+            Some(OpenKind::Link) => Some(Event::End(TagEnd::Link)),
+            _ => Some(Event::End(TagEnd::Emphasis)),
+        },
         Event::Start(Tag::Image { link_type, dest_url, title, id }) => match safe_url(&dest_url) {
-            Some(u) => Some(Event::Start(Tag::Image {
-                link_type,
-                dest_url: CowStr::from(u),
-                title,
-                id,
-            })),
-            None => None,
+            Some(u) => {
+                open_tags.push(OpenKind::Image);
+                Some(Event::Start(Tag::Image {
+                    link_type,
+                    dest_url: CowStr::from(u),
+                    title,
+                    id,
+                }))
+            }
+            None => {
+                open_tags.push(OpenKind::Plain);
+                None
+            }
         },
-        Event::End(TagEnd::Image) => None,
+        Event::End(TagEnd::Image) => match open_tags.pop() {
+            Some(OpenKind::Image) => Some(Event::End(TagEnd::Image)),
+            _ => None,
+        },
         Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang))) => {
             Some(Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang))))
         }
@@ -396,6 +445,53 @@ mod tests {
         assert!(ok.contains("https://example.com/a?b=1"), "{ok}");
         let rel = md_to_html("[rel](./other.md)");
         assert!(rel.contains("./other.md"));
+    }
+
+    #[test]
+    fn links_close_where_they_open() {
+        // 回归：之前第一条链接的 </a> 被错写成 </em>，后面的正文全被套进链接里
+        let html = md_to_html("前 [a](https://x.example) 中 [b](https://y.example) 尾 **粗**");
+        assert_eq!(html.matches("<a ").count(), 2, "{html}");
+        assert_eq!(html.matches("</a>").count(), 2, "{html}");
+        assert!(html.contains("</a> 中 "), "{html}");
+        assert!(html.contains("</a> 尾 <strong>粗</strong>"), "{html}");
+        assert!(!html.contains("</em>"), "安全链接不应产生斜体结束标签: {html}");
+    }
+
+    #[test]
+    fn unsafe_link_degrades_and_closes_cleanly() {
+        let html = md_to_html("[x](javascript:alert(1)) 后面 [ok](https://a.example)");
+        assert!(!html.contains("javascript:"), "{html}");
+        assert!(!html.contains("<a href=\"javascript"), "{html}");
+        assert_eq!(html.matches("<em>").count(), html.matches("</em>").count(), "{html}");
+        assert!(html.contains("<em>x</em> 后面"), "{html}");
+        assert_eq!(html.matches("</a>").count(), 1, "{html}");
+    }
+
+    #[test]
+    fn images_close_and_keep_following_text_outside() {
+        let html = md_to_html("![图](./p.png) 尾");
+        assert!(html.contains("alt=\"图\""), "{html}");
+        assert!(html.contains("> 尾") || html.contains("/> 尾"), "图片后的正文必须在标签外: {html}");
+        let bad = md_to_html("![坏](javascript:alert(1)) 尾");
+        assert!(!bad.contains("<img"), "{bad}");
+        assert!(bad.contains("尾"), "{bad}");
+    }
+
+    #[test]
+    fn external_url_allows_only_web_and_mail() {
+        assert_eq!(external_url(" https://example.com/a?b=1 ").unwrap(), "https://example.com/a?b=1");
+        assert!(external_url("HTTP://EXAMPLE.com").is_ok());
+        assert!(external_url("mailto:me@example.com").is_ok());
+        assert!(external_url("file:///C:/Windows/system.ini").is_err());
+        assert!(external_url("javascript:alert(1)").is_err());
+        assert!(external_url("tauri://localhost/x").is_err());
+        assert!(external_url("./other.md").is_err());
+        assert!(external_url("").is_err());
+        assert!(external_url("https://a.example/ b").is_err(), "空白必须拒绝");
+        assert!(external_url("https://a.example/\n/x").is_err(), "中间的控制字符必须拒绝");
+        let long = format!("https://a.example/{}", "x".repeat(2100));
+        assert!(external_url(&long).is_err());
     }
 
     #[test]

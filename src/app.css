@@ -140,9 +140,13 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* 选中文字：只换底色，不动字色（代码里的语法高亮色保留）。
+   旧的 --accent-soft 在浅色下几乎等于白底、在深色代码块里几乎等于黑底，选区看不清——这里单独压过去。 */
 ::selection {
-  background: var(--accent-soft);
-  color: var(--ink);
+  background: rgba(59, 130, 246, 0.26);
+}
+:root[data-theme="dark"] ::selection {
+  background: rgba(96, 165, 250, 0.5);
 }
 
 /* 细滚动条：桌面色，不是浏览器默认灰条 */
@@ -1000,6 +1004,7 @@ button.primary.small {
 
 /* ===== P2.5 sidebar (AppFlowy structure) ===== */
 .sidebar {
+  position: relative;
   flex: 0 0 272px;
   background: var(--bg);
   border-radius: var(--radius);
@@ -2784,7 +2789,26 @@ button.primary.small {
 
 /* ===== 无边框窗口：自绘窗口按钮 + 边缘调整热区 ===== */
 .shell {
+  position: relative;
   box-shadow: inset 0 0 0 1px var(--line);
+}
+/* 无边框窗口的拖动区（由 windowDrag.ts 接管）：窗口最上面一圈，覆盖在外边距上 */
+.win-drag-band {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 10px;
+  cursor: default;
+}
+/* 侧栏顶部内边距那一条，同样拖动窗口 */
+.sidebar-drag {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 8px;
+  cursor: default;
 }
 .win-ctl {
   display: flex;
@@ -2814,13 +2838,6 @@ button.primary.small {
 .rz {
   position: fixed;
   z-index: 75;
-}
-.rz-n {
-  top: 0;
-  left: 8px;
-  right: 8px;
-  height: 4px;
-  cursor: ns-resize;
 }
 .rz-s {
   bottom: 0;
@@ -3351,10 +3368,27 @@ button.primary.small {
   background: var(--field);
   font-weight: 600;
 }
+/* 链接：蓝色带下划线，但默认是文字光标——普通点击不跳转；按住 Ctrl/⌘ 才变手型 */
 .ext-md a {
-  color: var(--accent);
+  color: #2563eb;
   text-decoration: underline;
   text-underline-offset: 2px;
+  cursor: text;
+  -webkit-user-drag: none;
+}
+:root[data-theme="dark"] .ext-md a {
+  color: #8ab8ff;
+}
+:root.ctrl-held .ext-md a {
+  cursor: pointer;
+}
+.ext-md img {
+  -webkit-user-drag: none;
+}
+.ext-hint {
+  margin-left: auto;
+  color: var(--ink-faint);
+  white-space: nowrap;
 }
 .ext-md hr {
   border: 0;
@@ -3473,6 +3507,169 @@ button.primary.small {
   background: var(--panel-2);
   color: var(--ink-faint);
   border-right-color: var(--line);
+}
+
+/* 大文件只读查看器：只渲染视口里的行，滚动到哪取到哪 */
+.big-view {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.big-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+  font-size: 11.5px;
+  color: var(--ink-faint);
+}
+.big-tag {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 10.5px;
+}
+.big-meta {
+  color: var(--ink-soft);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  white-space: nowrap;
+}
+.big-note {
+  color: var(--ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.big-jump {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.big-jump input {
+  width: 88px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--raised);
+  color: var(--ink);
+  font-size: 11.5px;
+  outline: none;
+}
+.big-jump input:focus {
+  border-color: var(--line-strong);
+}
+.big-jump button,
+.big-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--ink-soft);
+  font-size: 11.5px;
+}
+.big-jump button:hover,
+.big-open:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.big-open {
+  flex: 0 0 auto;
+}
+.big-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  outline: none;
+  background: var(--bg);
+}
+.big-canvas {
+  position: relative;
+  min-width: 100%;
+}
+.big-row {
+  position: absolute;
+  left: 0;
+  display: flex;
+  align-items: flex-start;
+  height: 20px;
+  line-height: 20px;
+  min-width: 100%;
+  width: max-content;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12.5px;
+  white-space: pre;
+}
+.big-no {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex: 0 0 auto;
+  box-sizing: content-box;
+  padding-right: 10px;
+  text-align: right;
+  color: var(--ink-faint);
+  background: var(--bg);
+  user-select: none;
+}
+.big-text {
+  flex: 0 0 auto;
+  padding-right: 32px;
+  color: var(--ink);
+  white-space: pre;
+}
+.big-loading {
+  position: absolute;
+  left: 50%;
+  top: 64px;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--raised);
+  box-shadow: var(--shadow-sm);
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+.big-err {
+  flex: 0 0 auto;
+  margin: 8px 14px 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+}
+.big-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--panel-2);
+  font-size: 11.5px;
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+.big-foot-warn {
+  color: var(--warn);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.big-foot-end {
+  margin-left: auto;
 }
 
 /* PDF：交给 webview 自带的查看器（内核 loopback 服务支持 Range，翻页/缩放都能用） */
@@ -4387,17 +4584,24 @@ input.project-module-name {
 }
 .ai-md tr:nth-child(even) td { background: color-mix(in srgb, var(--field) 45%, transparent); }
 .ai-md a {
-  color: var(--accent);
+  color: #2563eb;
   text-decoration: underline;
   text-underline-offset: 2px;
+  cursor: text;
+  -webkit-user-drag: none;
 }
-.ai-md a:hover { color: var(--ink); }
+:root[data-theme="dark"] .ai-md a {
+  color: #8ab8ff;
+}
+:root.ctrl-held .ai-md a { cursor: pointer; }
+.ai-md a:hover { opacity: 0.8; }
 .ai-md hr {
   border: 0;
   border-top: 1px solid var(--line);
   margin: 1em 0;
 }
 .ai-md img {
+  -webkit-user-drag: none;
   max-width: 100%;
   height: auto;
   border-radius: 8px;

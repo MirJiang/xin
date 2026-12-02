@@ -768,8 +768,10 @@ export default function Sidebar({
         openContextMenu(e, blankMenu());
       }}
     >
+      {/* 侧栏顶部一条：拖动窗口（和 ws-card 一样，按钮自己处理点击） */}
+      <div className="sidebar-drag" data-win-drag aria-hidden="true" />
       {/* workspace card (AppFlowy: SidebarWorkspace / SidebarUser) */}
-      <div className="ws-card">
+      <div className="ws-card" data-win-drag>
         <span className="ws-avatar">{(wsName ?? "X").slice(0, 1).toUpperCase()}</span>
         <span className="ws-name" title={ws ?? ""}>
           {wsName}

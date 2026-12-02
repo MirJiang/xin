@@ -836,6 +836,31 @@ pub fn ext_read(ctx: Ctx, id: i64) -> Result<xin_core::ext::ExtText, String> {
     lock(&ctx)?.ext_read(id)
 }
 
+/// 用系统浏览器打开文档里的链接（只放行 http / https / mailto）。
+/// 文档预览里只有 Ctrl+点击才会调到这里，从不让应用窗口自己跳转。
+#[tauri::command]
+pub fn open_url(url: String) -> Result<(), String> {
+    let safe = xin_core::preview::external_url(&url)?;
+    crate::dialog::open_url(&safe)
+}
+
+/// 大文件只读打开：返回总行数 / 编码 / 换行符（不读全文）
+#[tauri::command]
+pub fn ext_big_open(ctx: Ctx, id: i64) -> Result<xin_core::ext::BigFileInfo, String> {
+    lock(&ctx)?.ext_big_open(id)
+}
+
+/// 大文件按 0 基行号取一批行（虚拟滚动按可视区要）
+#[tauri::command]
+pub fn ext_big_lines(
+    ctx: Ctx,
+    id: i64,
+    start: i64,
+    count: i64,
+) -> Result<xin_core::ext::BigFileLines, String> {
+    lock(&ctx)?.ext_big_lines(id, start, count)
+}
+
 #[tauri::command]
 pub fn ext_write(
     ctx: Ctx,
@@ -1036,6 +1061,7 @@ pub fn all() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         due_tasks,
         attach_save, attach_path,
         ext_adopt, ext_list, ext_meta, ext_read, ext_write, ext_forget, ext_pin,
+        ext_big_open, ext_big_lines, open_url,
         ext_reveal, ext_open_default, ext_open_dialog, ext_relocate, assets_info,
         md_to_html, csv_parse, ext_highlight, ext_office_preview,
         tabs_save, tabs_list, ws_files, fs_recent, drop_probe,

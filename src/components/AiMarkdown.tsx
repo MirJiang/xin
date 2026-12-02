@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { guardReadonlyHtml } from "./ReadonlyBox";
 
 /**
  * AI 输出渲染：复用 Rust 侧 md_to_html（已过滤原始 HTML / 危险链接），
@@ -32,22 +33,13 @@ export default function AiMarkdown({ text }: { text: string }) {
     };
   }, [text]);
 
+  // 回复内容只读：链接只有 Ctrl+点击才用系统浏览器打开，不在应用里跳转；禁止拖出；按下时清旧选区
+  const showHtml = !failed && !!html;
   useEffect(() => {
     const root = box.current;
-    if (!root || !html) return;
-    const onClick = (e: MouseEvent) => {
-      const a = (e.target as HTMLElement | null)?.closest("a");
-      const href = a?.getAttribute("href") ?? "";
-      if (!href) return;
-      if (href.startsWith("#")) return;
-      if (/^https?:/i.test(href) || href.startsWith("mailto:")) {
-        e.preventDefault();
-        window.open(href, "_blank", "noopener,noreferrer");
-      }
-    };
-    root.addEventListener("click", onClick);
-    return () => root.removeEventListener("click", onClick);
-  }, [html]);
+    if (!root || !showHtml) return;
+    return guardReadonlyHtml(root);
+  }, [showHtml, html]);
 
   // 代码块用现有的高亮器着色（转义在 Rust 侧做，安全）
   useEffect(() => {

@@ -7,6 +7,7 @@ import type { Page } from "../api";
 import { useApp, openAiTab } from "../store";
 import { useUpdate } from "../update";
 import EmojiPicker from "./EmojiPicker";
+import { startWindowDragTracking } from "../windowDrag";
 
 /**
  * 顶栏：左边是打开的文档页签（`children`），右边是 AI / 更新 / 设置 + 自绘窗口按钮。
@@ -82,32 +83,7 @@ export default function TopBar({
     if (e.detail !== 1) return;
     e.preventDefault();
     e.stopPropagation();
-    const win = getCurrentWindow();
-    const sx = e.clientX;
-    const sy = e.clientY;
-    let started = false;
-    const cleanup = () => {
-      document.removeEventListener("mousemove", onMove, true);
-      document.removeEventListener("mouseup", onUp, true);
-    };
-    const onMove = (ev: MouseEvent) => {
-      if (started) return;
-      if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) < 4) return;
-      started = true;
-      cleanup();
-      void win
-        .isMaximized()
-        .then(async (max) => {
-          if (max) await win.unmaximize();
-          await win.startDragging();
-        })
-        .catch(() => {
-          /* 浏览器预览里没有 Tauri 窗口 */
-        });
-    };
-    const onUp = () => cleanup();
-    document.addEventListener("mousemove", onMove, true);
-    document.addEventListener("mouseup", onUp, true);
+    startWindowDragTracking(e.clientX, e.clientY);
   };
 
   return (

@@ -3,6 +3,7 @@
 pub mod agent_mcp;
 pub mod analysis;
 pub mod assets;
+pub mod bigfile;
 pub mod core;
 pub mod db;
 pub mod export;

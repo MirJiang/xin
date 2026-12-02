@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, ExternalLink, FolderOpen, Locate, RefreshCw, Save } from "lucide-react";
 import { api } from "../api";
-import type { ExtFile, OfficePreview } from "../api";
-import { promptDialog } from "../confirm";
+import type { BigFileInfo, ExtFile, OfficePreview } from "../api";
+import { confirmDialog, promptDialog } from "../confirm";
 import { extAssetUrl, useApp } from "../store";
+import BigFileView from "./BigFileView";
 import CodeEditor from "./CodeEditor";
+import { ReadonlyBox } from "./ReadonlyBox";
 
 /**
  * 外部文件视图：显示 / 编辑"接进来的文件"，文件本身留在原路径。
@@ -20,7 +22,7 @@ const SAVE_DEBOUNCE = 800;
 const POLL_MS = 4000;
 
 type Snap = { mtime: number; hash: string };
-type State = "loading" | "ready" | "saving" | "saved" | "error" | "toobig" | "gone";
+type State = "loading" | "ready" | "saving" | "saved" | "error" | "gone";
 /** 源码 / 预览（Markdown 渲染、CSV 表格） */
 type Mode = "source" | "preview";
 
@@ -41,12 +43,15 @@ export default function FilePane({ id }: { id: number }) {
   const set = useApp((s) => s.set);
   const setExtDirty = useApp((s) => s.setExtDirty);
   const [file, setFile] = useState<ExtFile | null>(null);
+  const [big, setBig] = useState<BigFileInfo | null>(null);
   const [text, setText] = useState("");
   const [snap, setSnap] = useState<Snap | null>(null);
   const [enc, setEnc] = useState("utf-8");
   const [eol, setEol] = useState<"lf" | "crlf">("lf");
   const [dirty, setDirty] = useState(false);
   const [state, setState] = useState<State>("loading");
+  /** 读取/建索引失败：此时 text 不可信，绝不能把空编辑器挂出来让用户误写回 */
+  const [loadFailed, setLoadFailed] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [conflict, setConflict] = useState<number | null>(null);
@@ -59,9 +64,10 @@ export default function FilePane({ id }: { id: number }) {
   const saveRef = useRef<() => void>(() => {});
 
   const isText = file ? TEXT_KINDS.has(file.kind) : false;
-  const canWrite = !!file && isText && file.writable;
-  /** 有没有第二种显示方式（md 渲染 / csv 表格 / 代码只读高亮） */
-  const canPreview = !!file?.preview;
+  const bigMode = big != null;
+  const canWrite = !!file && isText && file.writable && !bigMode;
+  /** 有没有第二种显示方式（md 渲染 / csv 表格 / 代码只读高亮）；大文件只走只读行视图 */
+  const canPreview = !!file?.preview && !bigMode;
   const previewLabel = file?.preview === "table" ? "表格" : file?.preview === "code" ? "高亮" : "预览";
 
   const load = useCallback(
@@ -72,27 +78,44 @@ export default function FilePane({ id }: { id: number }) {
         setConflict(null);
         setDirty(false);
         setNote(null);
+        setLoadFailed(false);
       }
       try {
         const f = await api.extMeta(id);
         setFile(f);
+        setBig(null);
+        let wentBig = false;
         if (TEXT_KINDS.has(f.kind)) {
-          const t = await api.extRead(id);
-          setText(t.text);
-          setSnap({ mtime: t.mtime, hash: t.hash });
-          setEnc(t.enc);
-          setEol(t.eol === "crlf" ? "crlf" : "lf");
+          try {
+            const t = await api.extRead(id);
+            setText(t.text);
+            setSnap({ mtime: t.mtime, hash: t.hash });
+            setEnc(t.enc);
+            setEol(t.eol === "crlf" ? "crlf" : "lf");
+          } catch (e) {
+            const msg = String(e).replace(/^Error:\s*/, "");
+            if (!msg.startsWith("EXT_TOO_LARGE")) throw e;
+            // 超过 max_text_mb：整篇读进来会拖垮编辑器，改走只读分块视图
+            const info = await api.extBigOpen(id);
+            setBig(info);
+            setText("");
+            setEnc(info.enc);
+            setEol(info.eol === "crlf" ? "crlf" : "lf");
+            wentBig = true;
+          }
         }
-        // Markdown 默认源码、CSV/TSV 默认表格（都留了切换按钮）
-        setMode(f.kind === "table" ? "preview" : "source");        setState("ready");
+        // Markdown 默认预览，CSV/TSV 默认表格，大文件使用只读行视图。
+        const opensInPreview = !wentBig && (f.preview === "md" || f.kind === "table");
+        setMode(opensInPreview ? "preview" : "source");
+        setLoadFailed(false);
+        setState("ready");
       } catch (e) {
-        const msg = String(e);
+        // bridge 模式会把错误包成 Error("...")；Tauri 模式直接是字符串。统一掉前缀再判错误码。
+        const msg = String(e).replace(/^Error:\s*/, "");
+        setLoadFailed(true);
         if (msg.startsWith("EXT_GONE")) {
           setState("gone");
           setErr(msg.split(":").slice(1).join(":"));
-        } else if (msg.startsWith("EXT_TOO_LARGE")) {
-          setState("toobig");
-          setErr(msg.split(":")[1] ?? "");
         } else {
           setState("error");
           setErr(msg);
@@ -124,7 +147,7 @@ export default function FilePane({ id }: { id: number }) {
       setState("saved");
       setNote(out.backup ? "已保存，覆盖前备份到 .app/ext-backup" : "已保存");
     } catch (e) {
-      const msg = String(e);
+      const msg = String(e).replace(/^Error:\s*/, "");
       if (msg.startsWith("EXT_CONFLICT:")) {
         setConflict(Number(msg.split(":")[1]) || 0);
         setState("ready");
@@ -147,9 +170,10 @@ export default function FilePane({ id }: { id: number }) {
     return () => window.clearTimeout(t);
   }, [text, dirty, conflict, canWrite]);
 
-  // 外部改动：没有本地未保存内容时静默重载，否则留给保存时的冲突拦截
+  // 外部改动：没有本地未保存内容时静默重载，否则留给保存时的冲突拦截。
+  // 大文件只读视图不跟随自动重载（正在看的行会被行号变化打断），需要时点「重新载入」。
   useEffect(() => {
-    if (!file || !isText || dirty || conflict != null) return;
+    if (!file || !isText || dirty || conflict != null || bigMode) return;
     const timer = window.setInterval(async () => {
       try {
         const f = await api.extMeta(id);
@@ -163,7 +187,7 @@ export default function FilePane({ id }: { id: number }) {
       }
     }, POLL_MS);
     return () => window.clearInterval(timer);
-  }, [conflict, dirty, file, id, isText, load, snap]);
+  }, [bigMode, conflict, dirty, file, id, isText, load, snap]);
 
   // Office 只读预览：内核解包 ZIP+XML，版式不保证，UI 上会写明"近似预览"
   useEffect(() => {
@@ -194,7 +218,7 @@ export default function FilePane({ id }: { id: number }) {
 
   // 预览：Markdown → 安全 HTML；CSV → 行列表（都在 Rust 侧，纯函数）
   useEffect(() => {
-    if (mode !== "preview" || !file) return;
+    if (mode !== "preview" || !file || bigMode) return;
     let alive = true;
     (async () => {
       try {
@@ -215,7 +239,7 @@ export default function FilePane({ id }: { id: number }) {
     return () => {
       alive = false;
     };
-  }, [mode, text, file]);
+  }, [bigMode, mode, text, file]);
 
   const overwrite = async () => {
     // 拿磁盘上的最新版本作为新的"期望值"，再写一次（后端会先备份）
@@ -262,7 +286,16 @@ export default function FilePane({ id }: { id: number }) {
     setNote(null);
   };
 
-  const status = conflict != null ? "有冲突" : dirty ? "未保存" : state === "saving" ? "保存中…" : "已保存";
+  const status =
+    conflict != null
+      ? "有冲突"
+      : dirty
+        ? "未保存"
+        : state === "saving"
+          ? "保存中…"
+          : canWrite
+            ? "已保存"
+            : "";
 
   return (
     <div className="ext-pane">
@@ -275,12 +308,11 @@ export default function FilePane({ id }: { id: number }) {
         </span>
         {canPreview && state !== "gone" && (
           <div className="ext-seg" role="group" aria-label="显示方式">
-            <button className={mode === "source" ? "on" : ""} onClick={() => setMode("source")}>
-              源码
-            </button>
-            <button className={mode === "preview" ? "on" : ""} onClick={() => setMode("preview")}>
-              {previewLabel}
-            </button>
+            {(file?.preview === "md" ? (["preview", "source"] as const) : (["source", "preview"] as const)).map((option) => (
+              <button key={option} className={mode === option ? "on" : ""} onClick={() => setMode(option)}>
+                {option === "source" ? "源码" : previewLabel}
+              </button>
+            ))}
           </div>
         )}
         <div className="ext-actions">
@@ -294,8 +326,10 @@ export default function FilePane({ id }: { id: number }) {
             title="重新载入"
             aria-label="重新载入"
             onClick={() => {
-              if (dirty && !window.confirm("放弃本地修改并重新载入？")) return;
-              void load();
+              void (async () => {
+                if (dirty && !(await confirmDialog("放弃本地修改并重新载入？"))) return;
+                void load();
+              })();
             }}
           >
             <RefreshCw size={14} />
@@ -347,20 +381,20 @@ export default function FilePane({ id }: { id: number }) {
         </div>
       )}
 
-      {state === "toobig" && (
-        <div className="ext-empty">
-          <p>文件太大（{fmtBytes(Number(err) || 0)}），这里只做只读显示。</p>
-          <button className="btn-ghost" onClick={() => void api.extOpenDefault(id)}>
-            用系统默认程序打开
-          </button>
-        </div>
-      )}
-
       {state === "loading" && <div className="ext-empty">正在读取…</div>}
 
-      {file && state !== "loading" && state !== "gone" && (
+      {file && state !== "loading" && state !== "gone" && !loadFailed && (
         <>
-          {isText && state !== "toobig" && mode === "source" && (
+          {big && (
+            <BigFileView
+              key={big.id + ":" + big.mtime + ":" + big.lines}
+              id={id}
+              info={big}
+              onOpenDefault={() => void api.extOpenDefault(id)}
+            />
+          )}
+
+          {!bigMode && isText && mode === "source" && (
             <CodeEditor
               key={file.id + ":" + file.fmt}
               value={text}
@@ -371,22 +405,22 @@ export default function FilePane({ id }: { id: number }) {
             />
           )}
 
-          {file.preview === "md" && mode === "preview" && (
-            <div className="ext-preview">
+          {!bigMode && file.preview === "md" && mode === "preview" && (
+            <ReadonlyBox className="ext-preview">
               <div className="ext-md" dangerouslySetInnerHTML={{ __html: html }} />
-            </div>
+            </ReadonlyBox>
           )}
 
-          {file.preview === "code" && mode === "preview" && (
-            <div className="ext-preview">
+          {!bigMode && file.preview === "code" && mode === "preview" && (
+            <ReadonlyBox className="ext-preview">
               <pre className="ext-code">
                 <code dangerouslySetInnerHTML={{ __html: html }} />
               </pre>
-            </div>
+            </ReadonlyBox>
           )}
 
-          {file.preview === "table" && mode === "preview" && (
-            <div className="ext-preview">
+          {!bigMode && file.preview === "table" && mode === "preview" && (
+            <ReadonlyBox className="ext-preview">
               {rows && rows.length > 0 ? (
                 <table className="ext-table">
                   <thead>
@@ -409,7 +443,7 @@ export default function FilePane({ id }: { id: number }) {
               ) : (
                 <div className="ext-empty">没有可显示的数据</div>
               )}
-            </div>
+            </ReadonlyBox>
           )}
 
           {file.kind === "image" && (
@@ -592,8 +626,13 @@ export default function FilePane({ id }: { id: number }) {
               </>
             )}
             <span>{fmtBytes(file.bytes)}</span>
-            {isText && <span className={dirty || conflict != null ? "ext-dirty" : ""}>{status}</span>}
+            {isText && status && <span className={dirty || conflict != null ? "ext-dirty" : ""}>{status}</span>}
             {!canWrite && isText && <span className="ext-ro">只读</span>}
+            {file.preview === "md" && mode === "preview" && !bigMode && (
+              <span className="ext-hint" title="链接不会在应用里跳转；按住 Ctrl 再点击，用系统浏览器打开">
+                Ctrl+点击链接用浏览器打开
+              </span>
+            )}
             {note && <span className="ext-note">{note}</span>}
           </div>
         </>

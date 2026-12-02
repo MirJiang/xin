@@ -199,6 +199,30 @@ export interface ExtWriteOut {
   backup: string | null;
 }
 
+/** 大文件只读打开（超过 ext.max_text_mb 时走这条路，不把全文读进内存） */
+export interface BigFileInfo {
+  id: number;
+  name: string;
+  path: string;
+  bytes: number;
+  /** 总行数（0 基行号上限） */
+  lines: number;
+  enc: string;
+  eol: "lf" | "crlf" | string;
+  mtime: number;
+  read_only: boolean;
+}
+
+/** 大文件按行号取回的一批内容 */
+export interface BigFileLines {
+  /** 这批第一行的 0 基行号 */
+  start: number;
+  lines: string[];
+  total: number;
+  /** 本批里被截断的超长行数量 */
+  truncated: number;
+}
+
 /** 页签恢复用（kind: page | db | ext | ai） */
 export interface OpenTab {
   kind: "page" | "db" | "ext" | "ai";
@@ -391,6 +415,18 @@ async function call<T>(name: string, args?: Record<string, unknown>): Promise<T>
   return j.value;
 }
 
+/**
+ * 用系统浏览器打开文档里的链接（只给 Ctrl+点击的链接用，从不让应用窗口自己跳转）。
+ * 桌面版走内核 open_url（只放行 http / https / mailto）；浏览器调试模式开新标签页。
+ */
+export async function openExternal(url: string): Promise<void> {
+  if (inTauri) {
+    await invoke<void>("open_url", { url });
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
 /** AI stream events: Tauri events or bridge SSE. Returns unsubscribe. */
 export function onAiEvent(handler: (event: string, payload: unknown) => void): () => void {
   if (inTauri) {
@@ -580,6 +616,11 @@ export const api = {
   extList: () => call<ExtFile[]>("ext_list"),
   extMeta: (id: number) => call<ExtFile>("ext_meta", { id }),
   extRead: (id: number) => call<ExtText>("ext_read", { id }),
+  /** 大文件只读打开：只建行索引，不读全文 */
+  extBigOpen: (id: number) => call<BigFileInfo>("ext_big_open", { id }),
+  /** 大文件按 0 基行号取一批行（虚拟滚动按可视区要） */
+  extBigLines: (id: number, start: number, count: number) =>
+    call<BigFileLines>("ext_big_lines", { id, start, count }),
   extWrite: (
     id: number,
     text: string,
