@@ -1,6 +1,6 @@
 [package]
 name = "xin"
-version = "0.2.3"
+version = "0.2.4"
 description = "Lightweight local-first notes & tasks (clean-room AppFlowy alternative)"
 license = "MIT"
 edition = "2021"
