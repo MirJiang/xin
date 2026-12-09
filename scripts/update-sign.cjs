@@ -1,6 +1,6 @@
 // Build/sign a xin update manifest.
 // Usage:
-//   node scripts\update-sign.cjs --key update-key.json --zip dist\xin-0.2.0.zip --url https://... --version 0.2.0 [--notes "..."] [--out manifest.json]
+//   node scripts\update-sign.cjs --key update-key.json --zip dist\xin-0.2.0.zip --url https://... --version 0.2.0 [--notes "..." | --notes-file notes.txt] [--out manifest.json]
 //
 // Payload (must match src-tauri/src/update.rs):
 //   xin-update-v1\n{version}\n{sha256}\n{size}\n{url}
@@ -37,9 +37,22 @@ if (!size || !/^[0-9a-f]{64}$/i.test(sha256)) {
 }
 const payload = `xin-update-v1\n${args.version}\n${sha256.toLowerCase()}\n${size}\n${args.url}`;
 const signature = crypto.sign(null, Buffer.from(payload, "utf8"), privateKey).toString("base64");
+
+// 更新说明：CI 把上一个 tag 到这次的提交标题写成文件传进来（更新弹窗里展示）。
+// 也兼容直接 --notes "..." 传一段文本。
+let notes = args.notes || "";
+if (args["notes-file"]) {
+  try {
+    notes = fs.readFileSync(path.resolve(args["notes-file"]), "utf8").trim();
+  } catch (e) {
+    console.error(`cannot read --notes-file: ${e.message}`);
+    process.exit(1);
+  }
+}
+
 const manifest = {
   version: args.version,
-  notes: args.notes || "",
+  notes,
   url: args.url,
   sha256: sha256.toLowerCase(),
   size,

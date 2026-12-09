@@ -13,6 +13,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 更新说明要按“上一个 tag..本次 tag”取提交标题，需要完整历史与 tag
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4
         with:
@@ -73,8 +76,23 @@ jobs:
           [IO.File]::WriteAllText($keyPath, $env:XIN_UPDATE_SIGNING_KEY)
           $version = node -p "require('./src-tauri/tauri.conf.json').version"
           $url = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/$tag/xin-$tag-win64.zip"
+
+          # 更新弹窗里的“更新内容”：上一个 tag 到这次的提交标题，一行一条
+          $prev = ''
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $prev = (git describe --tags --abbrev=0 "$tag^" 2>$null)
+          }
+          $logArgs = @('log', '--no-merges', '--pretty=format:- %s')
+          if ($prev) { $logArgs += "$prev..$tag" } else { $logArgs += @('-n', '20') }
+          $notes = ((& git @logArgs) -join "`n").Trim()
+          if (-not $notes) { $notes = "Xin $tag" }
+          if ($notes.Length -gt 1800) { $notes = $notes.Substring(0, 1800) + "`n…（更多见 GitHub 发布页）" }
+          $notesPath = Join-Path $env:RUNNER_TEMP 'update-notes.txt'
+          [IO.File]::WriteAllText($notesPath, $notes)
+          Write-Host "update notes ($($notes.Length) chars):`n$notes"
+
           node scripts/update-sign.cjs --key $keyPath --zip "xin-$tag-win64.zip" `
-            --url $url --version $version --notes "Xin $tag" --out latest.json
+            --url $url --version $version --notes-file $notesPath --out latest.json
         env:
           XIN_UPDATE_SIGNING_KEY: ${{ secrets.XIN_UPDATE_SIGNING_KEY }}
 
