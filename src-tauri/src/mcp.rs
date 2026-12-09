@@ -57,7 +57,7 @@ fn tools() -> Value {
         ),
         read_tool(
             "read_page",
-            "读取页面：markdown 镜像 + BlockNote blocks JSON（sidecar 为权威）+ 当前 rev",
+            "读取页面：Markdown 正文 + 从正文生成的 BlockNote blocks JSON + 当前 rev",
             json!({ "type": "object", "properties": {
                 "id": { "type": "integer" },
                 "max_chars": { "type": "integer", "description": "markdown 截断长度，默认 100000" }

@@ -1,5 +1,5 @@
 //! Markdown <-> BlockNote blocks conversion.
-//! The .json sidecar (BlockNote blocks) is authoritative; .md is a readable mirror.
+//! Markdown is the stored page body. BlockNote blocks are an editor representation.
 //! Conversions live here so UI saves and MCP writes share one implementation.
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use serde_json::{json, Map, Value};

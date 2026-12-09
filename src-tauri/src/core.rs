@@ -1,4 +1,4 @@
-//! Workspace core: config + SQLite metadata + on-disk pages (.md mirror + .json sidecar).
+//! Workspace core: config + SQLite metadata + on-disk pages (.md).
 //! Layout (spec §5): <workspace>/pages/<folder-path>/<slug>.md (+ .json), <workspace>/.app/index.sqlite.
 use crate::md;
 use rusqlite::Connection;
@@ -202,7 +202,6 @@ fn purge_legacy_trash(db: &Connection, ws: &Path) -> Result<(), String> {
     for (_, rel) in &pages {
         let p = ws.join(rel);
         let _ = std::fs::remove_file(&p);
-        let _ = std::fs::remove_file(p.with_extension("json"));
     }
     if !pages.is_empty() {
         db.execute("DELETE FROM page WHERE deleted_at IS NOT NULL", [])
@@ -786,13 +785,7 @@ impl Core {
                 if let Some(parent) = np.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }
-                for ext in ["md", "json"] {
-                    let o = op.with_extension(ext);
-                    let n = np.with_extension(ext);
-                    if o.exists() {
-                        std::fs::rename(&o, &n).map_err(|e| e.to_string())?;
-                    }
-                }
+                if op.exists() { std::fs::rename(&op, &np).map_err(|e| e.to_string())?; }
                 db.execute("UPDATE page SET rel_path=?1 WHERE id=?2", rusqlite::params![new, pid])
                     .map_err(|e| e.to_string())?;
             }
@@ -855,7 +848,7 @@ impl Core {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| e.to_string())?;
             for (pid, rel) in pages {
-                self.remove_page_files(ws, &rel);
+                self.remove_page_file(ws, &rel);
                 db.execute("DELETE FROM page WHERE id=?1", [pid]).map_err(|e| e.to_string())?;
             }
             let rel = self.folder_rel(*fid)?;
@@ -1470,33 +1463,20 @@ impl Core {
         }
     }
 
-    fn write_page_files(&self, rel: &str, blocks: &Value) -> Result<String, String> {
+    fn write_page_file(&self, rel: &str, blocks: &Value) -> Result<String, String> {
         let ws = self.ws()?;
         let md_path = ws.join(rel);
         if let Some(p) = md_path.parent() {
             std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
         }
         let md_text = md::blocks_to_md(blocks);
-        // Sidecar first (authoritative), then the readable mirror. Each file is replaced
-        // atomically so a crash or a concurrent reader never sees a half-written page.
-        write_atomic(
-            &md_path.with_extension("json"),
-            serde_json::to_string_pretty(blocks).unwrap_or_default().as_bytes(),
-        )?;
         write_atomic(&md_path, md_text.as_bytes())?;
         Ok(md_text)
     }
 
-    fn read_sidecar(&self, rel: &str) -> Result<Value, String> {
-        let p = self.ws()?.join(rel).with_extension("json");
-        let s = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
-        serde_json::from_str(&s).map_err(|e| e.to_string())
-    }
-
-    fn remove_page_files(&self, ws: &Path, rel: &str) {
+    fn remove_page_file(&self, ws: &Path, rel: &str) {
         let p = ws.join(rel);
         let _ = std::fs::remove_file(&p);
-        let _ = std::fs::remove_file(p.with_extension("json"));
     }
 
     pub fn page_create(
@@ -1512,7 +1492,7 @@ impl Core {
             ])
         });
         let (slug, rel) = self.unique_rel(folder_id, &Self::slugify(title))?;
-        self.write_page_files(&rel, &blocks)?;
+        self.write_page_file(&rel, &blocks)?;
         let db = self.db()?;
         let t = now();
         db.execute(
@@ -1553,14 +1533,14 @@ impl Core {
             let current = self.page_get(id)?;
             return Err(format!("REV_CONFLICT:{}", current.rev));
         }
-        self.write_page_files(&row.rel_path, blocks)?;
+        self.write_page_file(&row.rel_path, blocks)?;
         self.page_get(id)
     }
 
     pub fn page_load(&self, id: i64) -> Result<(PageRow, Value, String), String> {
         let row = self.page_get(id)?;
-        let blocks = self.read_sidecar(&row.rel_path)?;
         let md_text = std::fs::read_to_string(self.ws()?.join(&row.rel_path)).map_err(|e| e.to_string())?;
+        let blocks = md::md_to_blocks(&md_text);
         Ok((row, blocks, md_text))
     }
 
@@ -1582,21 +1562,14 @@ impl Core {
             if let Some(parent) = new.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            for ext in ["md", "json"] {
-                let o = old.with_extension(ext);
-                let n = new.with_extension(ext);
-                if o.exists() {
-                    // Windows 不区分大小写：只改大小写时 old/new 指向同一个文件，别当冲突
-                    let same = n.exists()
-                        && std::fs::canonicalize(&o).ok() == std::fs::canonicalize(&n).ok();
-                    if same {
-                        continue;
+            if old.exists() {
+                let same = new.exists()
+                    && std::fs::canonicalize(&old).ok() == std::fs::canonicalize(&new).ok();
+                if !same {
+                    if new.exists() {
+                        return Err(format!("文件名冲突：{}", new.display()));
                     }
-                    if n.exists() {
-                        // 数据库里查过重名，这里通常是工作区里散落的同名文件：不覆盖
-                        return Err(format!("文件名冲突：{}", n.display()));
-                    }
-                    std::fs::rename(&o, &n).map_err(|e| e.to_string())?;
+                    std::fs::rename(&old, &new).map_err(|e| e.to_string())?;
                 }
             }
         }
@@ -1626,13 +1599,7 @@ impl Core {
         if let Some(p) = n.parent() {
             std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
         }
-        for ext in ["md", "json"] {
-            let oo = o.with_extension(ext);
-            let nn = n.with_extension(ext);
-            if oo.exists() {
-                std::fs::rename(&oo, &nn).map_err(|e| e.to_string())?;
-            }
-        }
+        if o != n && o.exists() { std::fs::rename(&o, &n).map_err(|e| e.to_string())?; }
         let db = self.db()?;
         db.execute(
             "UPDATE page SET folder_id=?1, rel_path=?2, mtime=?3 WHERE id=?4",
@@ -1642,26 +1609,19 @@ impl Core {
         self.page_get(id)
     }
 
-    /// Permanent delete: removes the row, both files and the search entry. There is no trash.
+    /// Permanent delete: removes the row, the Markdown file and the search entry. There is no trash.
     pub fn page_delete(&self, id: i64) -> Result<(), String> {
         let row = self.page_get(id)?;
-        self.remove_page_files(self.ws()?, &row.rel_path);
+        self.remove_page_file(self.ws()?, &row.rel_path);
         let db = self.db()?;
         db.execute("DELETE FROM page WHERE id=?1", [id]).map_err(|e| e.to_string())?;
         Ok(())
     }
 }
 
-/// Read a page body for search: `.md` is the human-readable truth, the sidecar is the
-/// fallback when the mirror is missing.
+/// Read the Markdown source for search.
 fn read_page_text_at(ws: &Path, rel: &str) -> Option<String> {
-    if let Ok(text) = std::fs::read_to_string(ws.join(rel)) {
-        return Some(text);
-    }
-    let json = Path::new(rel).with_extension("json");
-    let raw = std::fs::read_to_string(ws.join(json)).ok()?;
-    let blocks: Value = serde_json::from_str(&raw).ok()?;
-    Some(md::blocks_to_text(&blocks))
+    std::fs::read_to_string(ws.join(rel)).ok()
 }
 
 #[cfg(test)]
@@ -1713,11 +1673,15 @@ mod tests {
         assert!(pages[0].icon.is_none() && !pages[0].favorite, "new columns defaulted");
         assert_eq!(core.db_list().unwrap().len(), 1, "database domain created on upgrade");
 
-        // deleting is permanent now: the row and its files are gone, nothing to restore
         let (md, json) = (dir.join("pages").join("lao.md"), dir.join("pages").join("lao.json"));
+        std::fs::write(&md, "# 磁盘上修改的标题\n").unwrap();
+        let (_, blocks, text) = core.page_load(pages[0].id).unwrap();
+        assert_eq!(text, "# 磁盘上修改的标题\n");
+        assert_eq!(blocks[0]["content"][0]["text"], "磁盘上修改的标题");
         core.page_delete(pages[0].id).unwrap();
         assert!(core.page_list().unwrap().is_empty());
-        assert!(!md.exists() && !json.exists(), "page files removed with the row");
+        assert!(!md.exists(), "Markdown is removed with the row");
+        assert!(json.exists(), "legacy JSON is left untouched");
 
         // Windows keeps mmap handles open until the index is dropped
         drop(core);
@@ -1783,7 +1747,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 改名要同时改页面标题与磁盘文件名（.md + .json sidecar）；同名自动加后缀。
+    /// 改名要同时改页面标题与磁盘文件名（.md）；同名自动加后缀。
     #[test]
     fn page_rename_moves_files_and_avoids_name_clash() {
         let dir = std::env::temp_dir().join(format!(
@@ -1801,14 +1765,20 @@ mod tests {
         let a = core.page_create(None, "旧标题", None).unwrap();
         let old_md = ws.join(&a.rel_path);
         let old_json = old_md.with_extension("json");
-        assert!(old_md.exists() && old_json.exists(), "新建页应有 .md 与 sidecar");
+        assert!(old_md.exists() && !old_json.exists(), "新建页应只写 .md");
+        let blocks = md::md_to_blocks("# 旧标题\n\n- [x] 已保存\n");
+        core.page_save(a.id, &blocks, Some(a.rev)).unwrap();
+        let (_, reopened, markdown) = core.page_load(a.id).unwrap();
+        assert!(markdown.contains("- [x] 已保存"));
+        assert_eq!(reopened[1]["props"]["checked"], true);
+        assert!(!old_json.exists(), "保存页面也只写 .md");
 
         let renamed = core.page_rename(a.id, "会议记录 2026-11-30").unwrap();
         assert_eq!(renamed.title, "会议记录 2026-11-30");
         let new_md = ws.join(&renamed.rel_path);
         assert!(renamed.slug.starts_with("会议记录"), "{}", renamed.slug);
         assert!(!old_md.exists() && !old_json.exists(), "旧文件随改名一起移走");
-        assert!(new_md.exists() && new_md.with_extension("json").exists(), "新文件就位");
+        assert!(new_md.exists() && !new_md.with_extension("json").exists(), "新文件就位");
         let md = std::fs::read_to_string(&new_md).unwrap();
         assert!(md.contains("旧标题"), "改名只动文件名，不改正文：{md}");
 

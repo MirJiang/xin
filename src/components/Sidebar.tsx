@@ -479,6 +479,7 @@ export default function Sidebar({
     };
   }, [moveNode, set]);
 
+  const pageFilename = (p: Page) => p.rel_path.split("/").pop() || `${p.title || "未命名"}.md`;
   const pageRow = (p: Page, depth: number) => (
     <div
       key={"p" + p.id}
@@ -514,7 +515,7 @@ export default function Sidebar({
           onClick={(e) => e.stopPropagation()}
         />
       ) : (
-        <span className="row-name">{p.title || "未命名"}</span>
+        <span className="row-name">{pageFilename(p)}</span>
       )}
       <span className="row-actions" onClick={(e) => e.stopPropagation()}>
         <Dropdown

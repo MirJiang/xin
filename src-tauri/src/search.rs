@@ -1,6 +1,6 @@
 //! Files-first full-text search: **no inverted index**.
 //!
-//! Pages are read from their `.md` mirror (falling back to the `.json` sidecar) on each
+//! Pages are read from their `.md` files on each
 //! query; external text files are scanned through the `ext_text` cache in SQLite. The
 //! files (and the row metadata in SQLite) stay the only source of truth, so there is
 //! nothing to rebuild, no writer lock between GUI and MCP, and no stale reader.
