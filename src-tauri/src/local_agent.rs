@@ -9,8 +9,19 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// 多久没有任何输出（stdout/stderr 都不再出新行）才判定 agent 卡死。
+/// 正常干活的 agent 一直在输出，不能被“总时长”截断——这里以前是硬性 180 秒，
+/// 长任务干到一半就被 taskkill，看起来就像“AI 助手干一半停下了”。
+const IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// 兜底上限：单个回合最多跑这么久，防止跑飞的 agent 永远占着进程。
+const MAX_TURN: Duration = Duration::from_secs(2 * 60 * 60);
+/// 看门狗多久醒一次。
+const WATCHDOG_TICK: Duration = Duration::from_secs(5);
+const STOP_USER: &str = "已停止";
 
 pub struct AgentSpec {
     pub key: &'static str,
@@ -149,6 +160,42 @@ fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 看门狗每次醒来后的判断结果。
+#[derive(Debug, PartialEq, Eq)]
+enum WatchdogAction {
+    /// agent 还在出东西（或还没到上限）：什么都不做。
+    Wait,
+    /// 太久没有任何输出，判定卡死。
+    Idle,
+    /// 单个回合跑太久，兜底收手。
+    MaxTurn,
+}
+
+fn watchdog_action(idle_ms: u64, total_ms: u64) -> WatchdogAction {
+    if idle_ms >= IDLE_TIMEOUT.as_millis() as u64 {
+        WatchdogAction::Idle
+    } else if total_ms >= MAX_TURN.as_millis() as u64 {
+        WatchdogAction::MaxTurn
+    } else {
+        WatchdogAction::Wait
+    }
+}
+
+fn idle_note() -> String {
+    format!("自动停止：{} 分钟没有任何输出", IDLE_TIMEOUT.as_secs() / 60)
+}
+
+fn max_turn_note() -> String {
+    format!("自动停止：单个回合超过 {} 小时", MAX_TURN.as_secs() / 3600)
 }
 
 fn fnv(path: &str) -> u32 {
@@ -481,6 +528,10 @@ pub struct TurnReq {
 struct StreamProc {
     child: Child,
     canceled: bool,
+    /// 非用户主动停止时记下真实原因（无输出超时 / 回合上限），随 done 事件送到 UI
+    stop_note: Option<String>,
+    /// 最近一次收到 agent 输出的时间，看门狗据此判断是不是真卡死了
+    last_output: Arc<AtomicU64>,
 }
 
 fn streams() -> &'static Mutex<HashMap<String, Arc<Mutex<StreamProc>>>> {
@@ -947,10 +998,30 @@ fn parse_gemini_line(line: &str, st: &mut ParseState) -> Vec<Event> {
     ev
 }
 
+/// agent 的输出不保证是 UTF-8（Windows 工具的 GBK 报错混进 stdout 就会出问题）。
+/// 逐行读原始字节再做 lossy 解码：坏字节只替换成 �，绝不能让读取提前结束——
+/// 以前这里用 `lines().map_while(Result::ok)`，遇到一个非 UTF-8 字节整个回合就静默
+/// 停止读流，表现正是“AI 助手干一半不动了”。
+fn for_each_line<R: BufRead>(mut reader: R, mut f: impl FnMut(&str)) {
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let text = String::from_utf8_lossy(&buf);
+                let text = text.trim_end_matches(|c| c == '\r' || c == '\n');
+                f(text);
+            }
+        }
+    }
+}
+
 fn emit_done(
     emit: &Arc<dyn Fn(Event) + Send + Sync>,
     st: &ParseState,
     canceled: bool,
+    stop_note: Option<String>,
     error: Option<String>,
 ) {
     let mut e = Event::new("done");
@@ -959,7 +1030,7 @@ fn emit_done(
     e.cost = st.cost;
     e.usage = st.usage.clone();
     if canceled {
-        e.error = "已停止".into();
+        e.error = stop_note.unwrap_or_else(|| STOP_USER.to_string());
     } else if let Some(err) = error {
         e.error = err;
     }
@@ -1205,39 +1276,35 @@ fn run_stream(
             return Err(format!("启动 agent 失败：{e}"));
         }
     };
+    let last_output = Arc::new(AtomicU64::new(now_ms()));
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let proc = Arc::new(Mutex::new(StreamProc { child, canceled: false }));
+    let proc = Arc::new(Mutex::new(StreamProc {
+        child,
+        canceled: false,
+        stop_note: None,
+        last_output: last_output.clone(),
+    }));
     streams()
         .lock()
         .map_err(|e| e.to_string())?
         .insert(req.stream_id.clone(), proc.clone());
 
-    let timeout_id = req.stream_id.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(180));
-        let active = streams()
-            .lock()
-            .ok()
-            .map(|m| m.contains_key(&timeout_id))
-            .unwrap_or(false);
-        if active {
-            cancel(&timeout_id);
-        }
-    });
+    spawn_watchdog(req.stream_id.clone());
 
     let stderr_buf = Arc::new(Mutex::new(String::new()));
     if let Some(err) = stderr {
         let buf = stderr_buf.clone();
+        let beat = last_output.clone();
         std::thread::spawn(move || {
-            let reader = BufReader::new(err);
-            for line in reader.lines().map_while(Result::ok) {
+            for_each_line(BufReader::new(err), |line| {
+                beat.store(now_ms(), Ordering::Relaxed);
                 let mut b = buf.lock().unwrap();
                 if b.len() < 8192 {
-                    b.push_str(&line);
+                    b.push_str(line);
                     b.push('\n');
                 }
-            }
+            });
         });
     }
 
@@ -1245,24 +1312,25 @@ fn run_stream(
     let emit2 = emit.clone();
     let cleanup2 = cleanup.clone();
     let stderr2 = stderr_buf.clone();
+    let beat2 = last_output.clone();
     std::thread::spawn(move || {
         let mut st = ParseState::default();
         if let Some(out) = stdout {
-            let reader = BufReader::new(out);
-            for line in reader.lines().map_while(Result::ok) {
-                for ev in parse(&line, &mut st) {
+            for_each_line(BufReader::new(out), |line| {
+                beat2.store(now_ms(), Ordering::Relaxed);
+                for ev in parse(line, &mut st) {
                     if ev.kind == "done" {
                         clean_mcp(&cleanup2);
                     }
                     emit2(ev);
                 }
-            }
+            });
         }
         let proc = streams().lock().ok().and_then(|mut m| m.remove(&sid));
-        let canceled = proc
+        let (canceled, stop_note) = proc
             .as_ref()
-            .and_then(|p| p.lock().ok().map(|p| p.canceled))
-            .unwrap_or(false);
+            .and_then(|p| p.lock().ok().map(|p| (p.canceled, p.stop_note.clone())))
+            .unwrap_or((false, None));
         let status = proc.and_then(|p| {
             let mut guard = p.lock().ok()?;
             guard.child.wait().ok()
@@ -1284,11 +1352,46 @@ fn run_stream(
                 &emit2,
                 &st,
                 canceled,
+                stop_note,
                 if canceled || msg.is_empty() { None } else { Some(msg) },
             );
         }
     });
     Ok(())
+}
+
+/// 每个回合挂一个看门狗。它只在两种情况下收手：长时间完全没有输出，或超过回合上限；
+/// 只要 agent 还在出东西就一直让它跑，不会再像以前那样一刀切 180 秒。
+fn spawn_watchdog(stream_id: String) {
+    std::thread::spawn(move || {
+        let started = now_ms();
+        loop {
+            std::thread::sleep(WATCHDOG_TICK);
+            let Some(proc) = streams()
+                .lock()
+                .ok()
+                .and_then(|m| m.get(&stream_id).cloned())
+            else {
+                return; // 回合已经结束
+            };
+            let last = match proc.lock() {
+                Ok(p) => p.last_output.load(Ordering::Relaxed),
+                Err(_) => return,
+            };
+            let now = now_ms();
+            match watchdog_action(now.saturating_sub(last), now.saturating_sub(started)) {
+                WatchdogAction::Wait => {}
+                WatchdogAction::Idle => {
+                    cancel_with(&stream_id, &idle_note());
+                    return;
+                }
+                WatchdogAction::MaxTurn => {
+                    cancel_with(&stream_id, &max_turn_note());
+                    return;
+                }
+            }
+        }
+    });
 }
 
 pub fn start_turn(
@@ -1324,26 +1427,38 @@ pub fn start_turn(
 }
 
 pub fn cancel(stream_id: &str) {
+    cancel_with(stream_id, STOP_USER);
+}
+
+/// 停掉一个回合。`note` 会作为 done 事件的文案送到 UI，
+/// 这样“用户点了停止”和“看门狗自动停”能区分开。
+fn cancel_with(stream_id: &str, note: &str) {
     let proc = streams()
         .lock()
         .ok()
         .and_then(|m| m.get(stream_id).cloned());
     let Some(proc) = proc else { return };
+
     let pid = {
         let mut p = match proc.lock() {
             Ok(p) => p,
             Err(_) => return,
         };
         p.canceled = true;
+        if p.stop_note.is_none() {
+            p.stop_note = Some(note.to_string());
+        }
         p.child.id()
     };
     #[cfg(windows)]
     {
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
+        // 桌面应用自身没有控制台：拉起 taskkill 不加 CREATE_NO_WINDOW 会闪一个黑窗口。
+        let mut c = Command::new("taskkill");
+        c.args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+            .stderr(Stdio::null());
+        quiet(&mut c);
+        let _ = c.status();
     }
     #[cfg(not(windows))]
     {
@@ -1434,6 +1549,138 @@ mod tests {
         assert!(!is_experimental("opencode"));
         assert!(is_experimental("gemini"));
         assert!(is_experimental("aider"));
+    }
+
+    #[test]
+    fn watchdog_only_stops_on_idle_or_turn_cap() {
+        let idle = IDLE_TIMEOUT.as_millis() as u64;
+        let cap = MAX_TURN.as_millis() as u64;
+        assert_eq!(watchdog_action(0, 0), WatchdogAction::Wait);
+        assert_eq!(watchdog_action(1_000, 30 * 60_000), WatchdogAction::Wait);
+        assert_eq!(watchdog_action(idle - 1, cap - 1), WatchdogAction::Wait);
+        assert_eq!(watchdog_action(idle, 1_000), WatchdogAction::Idle);
+        assert_eq!(watchdog_action(idle - 1, cap), WatchdogAction::MaxTurn);
+    }
+
+    /// 以前这里是硬性 180 秒一刀切，正常干活的长任务会被拦腰砍断。
+    #[test]
+    fn long_running_turns_are_not_cut_at_three_minutes() {
+        let three_min = 180_000u64;
+        assert_eq!(watchdog_action(0, three_min), WatchdogAction::Wait);
+        assert_eq!(watchdog_action(1_000, three_min), WatchdogAction::Wait);
+        assert_eq!(watchdog_action(1_000, 30 * 60_000), WatchdogAction::Wait);
+    }
+
+    #[test]
+    fn stop_notes_say_what_happened() {
+        assert!(idle_note().contains("没有任何输出"));
+        assert!(idle_note().contains(&(IDLE_TIMEOUT.as_secs() / 60).to_string()));
+        assert!(max_turn_note().contains("单个回合超过"));
+        assert!(max_turn_note().contains(&(MAX_TURN.as_secs() / 3600).to_string()));
+    }
+
+    /// agent 吐出的非 UTF-8 字节（Windows 工具的 GBK 报错）不能让读流提前结束。
+    #[test]
+    fn line_reader_survives_non_utf8_output() {
+        let raw: Vec<u8> = {
+            let mut v = vec![0xD5, 0xFD, 0xD4, 0xDA, b' ', b'p', b'i', b'n', b'g'];
+            v.extend_from_slice(b"\r\n");
+            v.extend_from_slice(b"ok\n");
+            v
+        };
+        let mut lines: Vec<String> = Vec::new();
+        for_each_line(std::io::Cursor::new(raw), |l| lines.push(l.to_string()));
+        assert_eq!(lines.len(), 2, "坏字节之后的行也要读到");
+        assert!(lines[0].ends_with(" ping"));
+        assert_eq!(lines[1], "ok");
+    }
+
+    #[cfg(windows)]
+    fn test_request(stream_id: String) -> TurnReq {
+        TurnReq {
+            stream_id,
+            agent: crate::core::AgentInfo {
+                id: "test-agent".into(),
+                name: "测试".into(),
+                kind: "claude".into(),
+                path: "cmd.exe".into(),
+                version: String::new(),
+                chat: true,
+                experimental: false,
+                source: "manual".into(),
+                last_seen: 0,
+            },
+            prompt: String::new(),
+            cwd: std::env::temp_dir().to_string_lossy().to_string(),
+            resume: None,
+            permission: "edit".into(),
+            model: None,
+            with_mcp: false,
+            context: Vec::new(),
+        }
+    }
+
+    #[cfg(windows)]
+    fn wait_for_done(events: &Arc<Mutex<Vec<Event>>>) -> Event {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Ok(v) = events.lock() {
+                if let Some(done) = v.iter().find(|e| e.kind == "done") {
+                    return done.clone();
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "回合没有在 20 秒内结束"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// 真跑一个进程走完整条流式链路：正常结束的回合不能被当成“已停止”，
+    /// 也不能被看门狗当成卡死打断。
+    #[cfg(windows)]
+    #[test]
+    fn runner_streams_real_process_and_ends_clean() {
+        let req = test_request(format!("test-stream-{}", std::process::id()));
+        let events: Arc<Mutex<Vec<Event>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let emit: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(move |e| {
+            if let Ok(mut v) = sink.lock() {
+                v.push(e);
+            }
+        });
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "echo hello"]);
+        run_stream(cmd, &req, emit, parse_text_line, None).expect("run_stream");
+        let done = wait_for_done(&events);
+        assert_eq!(done.error, "", "正常跑完的回合不该被当成已停止");
+        let evs = events.lock().unwrap();
+        assert!(evs
+            .iter()
+            .any(|e| e.kind == "delta" && e.text.contains("hello")));
+    }
+
+    /// 用户点停止时，done 事件要带上“已停止”这个原因，UI 才知道是谁停的。
+    #[cfg(windows)]
+    #[test]
+    fn user_stop_reports_stopped_reason() {
+        let req = test_request(format!("test-stop-{}", std::process::id()));
+        let id = req.stream_id.clone();
+        let events: Arc<Mutex<Vec<Event>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let emit: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(move |e| {
+            if let Ok(mut v) = sink.lock() {
+                v.push(e);
+            }
+        });
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "ping", "-n", "20", "127.0.0.1"]);
+        run_stream(cmd, &req, emit, parse_text_line, None).expect("run_stream");
+        std::thread::sleep(Duration::from_millis(400));
+        cancel(&id);
+        let done = wait_for_done(&events);
+        assert_eq!(done.error, STOP_USER);
     }
 
     #[test]
@@ -1551,4 +1798,3 @@ mod tests {
         assert_eq!(ev[0].text, "推理中");
     }
 }
-

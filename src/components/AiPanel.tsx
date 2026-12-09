@@ -399,12 +399,12 @@ export default function AiPanel() {
           answer = answer || last.content;
           cur[cur.length - 1] = {
             ...last,
-            content: answer || (p.error ? `出错：${p.error}` : "（已停止）"),
+            content: answer || (p.error ? `（${p.error}）` : "（已停止）"),
           };
           set({ chat: cur });
         }
         set({ streaming: false });
-        setStatus(p.error ? "已停止" : "完成");
+        setStatus(p.error || "完成");
         if (sessionRef.current && answer && !cancelled.current) {
           void api.agentAppend(sessionRef.current, "assistant", answer).catch(() => {});
         }
