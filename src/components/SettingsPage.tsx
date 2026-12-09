@@ -81,6 +81,7 @@ export default function SettingsPage({ onWorkspace }: { onWorkspace: () => void 
   const [checking, setChecking] = useState(false);
   /** 自动检查/弹窗共用的状态：这里只用于「有新版本」提示 */
   const updInfo = useUpdate((s) => s.info);
+  const updCheckedAt = useUpdate((s) => s.checkedAt);
 
   useEffect(() => {
     // app_paths 顺带刷新暂存副本；关于页只用版本号。
@@ -302,6 +303,11 @@ export default function SettingsPage({ onWorkspace }: { onWorkspace: () => void 
           </p>
         )}
         {updMsg && <p className={"set-note" + (updErr ? " err" : "")}>{updMsg}</p>}
+        <p className="set-note">
+          {updCheckedAt
+            ? `上次检查：${new Date(updCheckedAt).toLocaleTimeString()}（启动后自动检查，之后每 30 分钟一次，窗口切回前台时也会补查）`
+            : "启动后会自动检查一次更新，之后每 30 分钟一次。"}
+        </p>
         {lastUpdate && !lastUpdate.ok && (
           <p className="set-note err">
             上次更新 {lastUpdate.version} 失败：{lastUpdate.error ?? "未知错误"}（已回滚到旧版本）

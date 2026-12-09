@@ -34,7 +34,7 @@ import DueBanner from "./components/DueBanner";
 import { ConfirmHost, alertDialog, confirmDialog, promptDialog } from "./confirm";
 import WorkspaceSetup from "./components/WorkspaceSetup";
 import UpdateDialog from "./components/UpdateDialog";
-import { useUpdate } from "./update";
+import { startUpdateWatcher } from "./update";
 import {
   ContextMenuHost,
   ctxSep,
@@ -289,15 +289,9 @@ function Shell() {
 
   // Background update check: silent. When a newer version exists the sidebar shows an
   // update button (bottom-left); installing still requires the user to click in the
-  // dialog. No update → no button at all.
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void useUpdate.getState().check().catch(() => {
-        /* not configured / offline: stay quiet */
-      });
-    }, 8000);
-    return () => window.clearTimeout(timer);
-  }, []);
+  // dialog. No update → no button at all. 启动后检查一次 + 每 30 分钟自动再查 +
+  // 窗口获得焦点时补查，这样发版后不用手动点「检查更新」也能发现。
+  useEffect(() => startUpdateWatcher(), []);
 
   // Pick up pages/databases created by MCP (or another window) without a manual reload.
   // Skip Settings so a background refresh cannot overwrite an unsaved settings form.
