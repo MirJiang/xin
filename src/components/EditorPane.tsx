@@ -9,6 +9,7 @@ import type { Page } from "../api";
 import { useThemeState } from "../theme";
 import { replacePage, useApp } from "../store";
 import { forgetAutoNamed, inlinePlainText, isAutoNamed, looksUntitled, titleFromInput } from "../newPage";
+import { normalizeBlocks } from "../blocks";
 
 export default function EditorPane({ id }: { id: number }) {
   const { set, setDirty, saveState, highlight } = useApp();
@@ -74,7 +75,7 @@ export default function EditorPane({ id }: { id: number }) {
     autoTitles.current.add(data.page.title);
     autoTitle.current = isAutoNamed(id) || looksUntitled(data.page.title);
     suppress.current = true;
-    editor.replaceBlocks(editor.document, data.blocks as never[]);
+    editor.replaceBlocks(editor.document, normalizeBlocks(data.blocks) as never[]);
     window.setTimeout(() => (suppress.current = false), 50);
     // 刚建的空页：直接把占位标题全选，用户输入即覆盖（不用先删「未命名」）
     if (isAutoNamed(id) && looksUntitled(data.page.title)) {
@@ -246,7 +247,7 @@ export default function EditorPane({ id }: { id: number }) {
   const reloadFromDisk = async () => {
     const fresh = await api.pageLoad(id);
     suppress.current = true;
-    editor.replaceBlocks(editor.document, fresh.blocks as never[]);
+    editor.replaceBlocks(editor.document, normalizeBlocks(fresh.blocks) as never[]);
     revRef.current = fresh.page.rev;
     dirtyRef.current = false;
     setDirty(tabId, false);

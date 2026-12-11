@@ -41,6 +41,9 @@ jobs:
       - name: Test core
         run: cargo test --lib --manifest-path src-tauri/Cargo.toml
 
+      - name: Test block normalization
+        run: pnpm test:blocks
+
       - name: Install Inno Setup
         shell: pwsh
         run: |
