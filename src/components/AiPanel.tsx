@@ -18,9 +18,10 @@ import {
   Terminal,
   Trash2,
   Wrench,
+  X,
 } from "lucide-react";
 import { api, onAiEvent } from "../api";
-import type { AgentMcpStatus, AnalysisRun, Msg, Project } from "../api";
+import type { AgentMcpStatus, AgentSession, AnalysisRun, Msg, Project } from "../api";
 import { useApp } from "../store";
 import { confirmDialog } from "../confirm";
 import { agentMark, agentTagline, agentTone } from "../agentMeta";
@@ -40,8 +41,8 @@ const CHAT_SUGGESTIONS = [
 
 const PROJECT_SUGGESTIONS = [
   "扫描这个项目，先给我候选业务模块",
-  "把主要业务流和关键入口列出来",
-  "看看这个项目的数据模型和外部依赖",
+  "把主要业务流程和业务规则列出来",
+  "用大白话讲讲这个项目是做什么的",
 ];
 
 function toolIcon(name: string) {
@@ -153,6 +154,8 @@ export default function AiPanel() {
   const [agentMenu, setAgentMenu] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [sessions, setSessions] = useState<AgentSessionRow[]>([]);
+  const [historySession, setHistorySession] = useState<AgentSession | null>(null);
+  const [historyBusy, setHistoryBusy] = useState<number | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
   const ta = useRef<HTMLTextAreaElement>(null);
   const lastStream = useRef<string | null>(null);
@@ -471,23 +474,23 @@ export default function AiPanel() {
       ],
       streaming: true,
     });
-    if (sessionId != null) {
-      await api.agentAppend(sessionId, "user", q);
-      await api.agentSessionSetExternal(
-        sessionId,
-        externalId,
-        workDir,
-        PERMISSION,
-        model || null,
-      ).catch(() => {});
-    }
-    const prefix =
-      mode === "project" && activeProject
-        ? `[项目分析模式]\n项目：${activeProject.name}\n源码目录：${activeProject.roots.join("、")}\n请基于这些目录分析；先 list_projects / scan_project，propose_modules 后在对话里把模块清单发给用户、等用户用正常对话确认或调整（不要提示去项目页，也不要自己确认）；用户明确同意后调用 confirm_modules，再逐模块分析。\n\n`
-        : "";
     const id = crypto.randomUUID();
     lastStream.current = id;
     try {
+      if (sessionId != null) {
+        await api.agentAppend(sessionId, "user", q).catch(() => {});
+        await api.agentSessionSetExternal(
+          sessionId,
+          externalId,
+          workDir,
+          PERMISSION,
+          model || null,
+        ).catch(() => {});
+      }
+      const prefix =
+        mode === "project" && activeProject
+          ? `[项目分析模式]\n项目：${activeProject.name}\n源码目录：${activeProject.roots.join("、")}\n请基于这些目录分析；先 list_projects / scan_project，propose_modules 后在对话里把模块清单发给用户、等用户用正常对话确认或调整（不要提示去项目页，也不要自己确认）；用户明确同意后调用 confirm_modules，再逐模块分析。\n\n`
+          : "";
       await api.agentChat(
         id,
         agent.id,
@@ -516,9 +519,28 @@ export default function AiPanel() {
 
   const openHistory = async () => {
     if (!agent) return;
+    setHistorySession(null);
     setSessions(await api.agentSessions(agent.id));
-    setHistoryOpen((v) => !v);
+    setHistoryOpen(true);
   };
+
+  const previewSession = async (id: number) => {
+    setHistoryBusy(id);
+    try {
+      setHistorySession(await api.agentSessionGet(id));
+    } finally {
+      setHistoryBusy(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!historyOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setHistoryOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [historyOpen]);
 
   const newSession = async () => {
     if (!agent || !modeReady) return;
@@ -527,6 +549,7 @@ export default function AiPanel() {
     setExternalId("");
     setProcOpen({});
     set({ chat: [] });
+    setStatus("");
     setHistoryOpen(false);
   };
 
@@ -782,22 +805,97 @@ export default function AiPanel() {
       )}
 
       {historyOpen && (
-        <div className="ai-history">
-          <div className="ai-history-head">
-            <span>最近会话</span>
-            <span className="muted small">{agent?.name}</span>
-          </div>
-          {sessions.length === 0 && <div className="muted small ai-history-empty">还没有历史会话</div>}
-          {sessions.map((s) => (
-            <button
-              key={s.id}
-              className={"ai-history-item" + (s.id === sessionId ? " on" : "")}
-              onClick={() => switchSession(s.id)}
-            >
-              <span className="ai-history-title">{s.title}</span>
-              <span className="muted small">{new Date(s.mtime * 1000).toLocaleDateString("zh-CN")}</span>
-            </button>
-          ))}
+        <div className="ai-history-mask" onClick={() => setHistoryOpen(false)}>
+          <aside
+            className="ai-history-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ai-history-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="ai-history-drawer-head">
+              {historySession ? (
+                <button
+                  className="icon-btn"
+                  aria-label="返回会话列表"
+                  title="返回会话列表"
+                  onClick={() => setHistorySession(null)}
+                >
+                  <ChevronRight size={16} className="ai-history-back" />
+                </button>
+              ) : (
+                <History size={16} />
+              )}
+              <div className="ai-history-heading">
+                <strong id="ai-history-title">{historySession?.title || "最近会话"}</strong>
+                <span className="muted small">{agent?.name}</span>
+              </div>
+              <button
+                className="icon-btn"
+                aria-label="关闭历史会话"
+                title="关闭"
+                onClick={() => setHistoryOpen(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            {historySession ? (
+              <>
+                <div className="ai-history-preview">
+                  {historySession.messages.length === 0 && (
+                    <div className="muted small ai-history-empty">这次会话还没有消息</div>
+                  )}
+                  {historySession.messages.map((message, index) => (
+                    <div className={"msg " + message.role} key={index}>
+                      {message.role === "assistant" && (
+                        <div className="msg-meta">
+                          <span>{agent?.name}</span>
+                        </div>
+                      )}
+                      {message.role === "assistant" ? (
+                        <div className="ai-md-wrap">
+                          <AiMarkdown text={message.content} />
+                        </div>
+                      ) : (
+                        <div className="msg-body">{message.content}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <div className="ai-history-drawer-foot">
+                  <span className="muted small">预览不会改变当前页面</span>
+                  <button
+                    className="btn-primary small"
+                    disabled={streaming}
+                    onClick={() => void switchSession(historySession.id)}
+                  >
+                    {streaming ? "请先停止当前回答" : "继续这次会话"}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="ai-history-list">
+                {sessions.length === 0 && (
+                  <div className="muted small ai-history-empty">还没有历史会话</div>
+                )}
+                {sessions.map((session) => (
+                  <button
+                    key={session.id}
+                    className={"ai-history-item" + (session.id === sessionId ? " on" : "")}
+                    disabled={historyBusy !== null}
+                    onClick={() => void previewSession(session.id)}
+                  >
+                    <span className="ai-history-title">
+                      {historyBusy === session.id ? "正在打开…" : session.title}
+                    </span>
+                    <span className="muted small">
+                      {new Date(session.mtime * 1000).toLocaleDateString("zh-CN")}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </aside>
         </div>
       )}
 
@@ -842,7 +940,7 @@ export default function AiPanel() {
                   </div>
                   <div className="ai-empty-hint">
                     {mode === "project"
-                      ? "agent 会在项目源码目录里扫模块，模块清单直接发在对话里；要合并/拆开/改名/去掉哪块直接说，同意后 agent 继续。"
+                      ? "agent 会先了解项目业务，再把业务模块清单直接发在对话里；要合并/拆开/改名/去掉哪块直接说，同意后 agent 继续。"
                       : contextItems.length > 0
                         ? `会带上当前打开的 ${contextItems.length} 个文件/目录作为上下文，不需要再选目录。`
                         : "正常对话模式不选目录，默认用当前工作区。"}
@@ -868,7 +966,7 @@ export default function AiPanel() {
                 const hasProc = m.role === "assistant" && ((m.tools?.length ?? 0) > 0 || !!m.think);
                 const open = hasProc && (procOpen[i] ?? live);
                 return (
-                  <div key={i} className={"msg " + m.role}>
+                  <div key={i} className={"msg " + m.role + (live ? " live" : "")}>
                     {m.role === "assistant" && (
                       <div className="msg-meta">
                         <span className="agent-mark xs" style={{ background: tone.bg, color: tone.fg }}>
@@ -970,6 +1068,17 @@ export default function AiPanel() {
               <div ref={bottom} />
             </div>
           </div>
+          {streaming && (
+            <div className="ai-activity" role="status" aria-live="polite">
+              <span className="ai-activity-dots" aria-hidden="true">
+                <i />
+                <i />
+                <i />
+              </span>
+              <span className="ai-activity-text">任务进行中</span>
+              <span className="ai-activity-detail">{status || "正在生成回答"}</span>
+            </div>
+          )}
           <div className="ai-composer">
             <textarea
               ref={ta}
@@ -1114,7 +1223,7 @@ export default function AiPanel() {
                   上下文 {contextItems.length}
                 </span>
               )}
-              {status && <span className="ai-agent-pill">{status}</span>}
+              {status && !streaming && <span className="ai-agent-pill">{status}</span>}
               <span className="ai-composer-fill" />
               {streaming ? (
                 <button className="send stop" title="停止生成" aria-label="停止生成" onClick={stop}>

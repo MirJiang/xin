@@ -1,11 +1,21 @@
 ---
 name: xin-project-analysis
-description: Analyze a registered project through Xin's MCP tools: scan candidate modules, propose a business module map, agree on it with the user in normal conversation (calling confirm_modules only after explicit approval), then analyze each confirmed module with file:line evidence and write the docs into Xin. Use when the user asks to analyze a project's business logic and the `xin` MCP server is available.
+description: Analyze a registered project through Xin's MCP tools: scan candidate modules, propose a business module map, agree on it with the user in normal conversation (calling confirm_modules only after explicit approval), then analyze each confirmed module and write plain-Chinese business documents into Xin. Source evidence stays internal and must never appear in the documents. Use when the user asks to analyze a project's business logic and the `xin` MCP server is available.
 ---
 
 # Xin 项目分析
 
 你在给 Xin 里的项目做业务逻辑分析。**不要直接改源码，不要跳过人工确认。**
+
+## 文档写作总原则
+
+文档是给业务用户看、并供 AI 后续回答业务问题的知识，不是开发说明书。
+
+- **只用纯中文描述真实业务**：业务做什么、谁使用、业务流程、业务规则、状态变化、异常处理、与其他业务的关系。
+- **禁止出现任何实现细节**：代码目录、文件路径、类名、方法名、接口地址、接口清单、数据表名、字段名、枚举标识、技术栈、组件名、行号、代码片段。
+- 不写「代码分布」「接口一览」「数据表」「关键入口」「证据警告」这类章节，也不要为了显得完整而罗列功能入口。
+- 代码证据只用于你自己核实和后台校验，留在结构化分析的证据字段中，**不要写进正文**。
+- 业务名词优先用中文（如「询价单」「报价记录」「中标单位」）；确需提外部系统时，只写业务人员熟悉的系统名称。
 
 ## 前置检查
 
@@ -77,10 +87,10 @@ description: Analyze a registered project through Xin's MCP tools: scan candidat
       "confidence": "high"
     }
   ],
-  "data_models": [
-    { "name": "Session", "fields": ["token"], "evidence": [] }
+  "business_objects": [
+    { "name": "询价单", "description": "货主发起的运输采购需求，包含货物、线路、报价时间和限价要求", "evidence": [] }
   ],
-  "dependencies": [{ "module": "auth", "why": "..." }],
+  "dependencies": [{ "module": "运输单据与调度", "why": "询价公布后的中标结果进入运输单据流转", "evidence": [] }],
   "edge_cases": [{ "case": "...", "evidence": [], "confidence": "medium" }],
   "open_questions": ["..."],
   "confidence": "high"
@@ -89,6 +99,7 @@ description: Analyze a registered project through Xin's MCP tools: scan candidat
 
 **证据规则**
 
+- 证据只用于核实业务规则，不展示在文档里；正文的 `rule`、`case`、`description` 等可读字段必须用业务语言，不得夹带路径、类名、接口或字段名。
 - `path` 必须是项目内相对路径；`line` 是 1-based。
 - `quote` 尽量写该行/附近的原文片段，Xin 会校验；不要编造。
 - 宁可 `confidence: "medium"` + 写进 `open_questions`，也不要编一条假规则。
@@ -97,9 +108,9 @@ description: Analyze a registered project through Xin's MCP tools: scan candidat
 
 模块文档由 `save_module_analysis` 自动写。额外的文档用 `write_project_doc(run_id, doc_key, title, markdown)`：
 
-- `overview`：项目做什么、技术栈、模块地图、关键流程、风险。
-- `flow/<key>`：选 3~5 条关键业务流，按「触发 → 步骤（带 file:line）→ 数据变化 → 异常」写。
-- `glossary`：领域术语 → 代码里的对应模块/字段。
+- `overview`：用中文说明项目解决什么业务问题、服务哪些业务角色、包含哪些业务模块及其关系、主要业务流程和注意事项；不写技术栈，不列代码分布或接口。
+- `flow/<key>`：选 3~5 条关键业务流，按「什么业务场景触发 → 谁如何处理 → 业务状态如何变化 → 产生什么业务结果 → 异常时如何处理」写，不附代码证据。
+- `glossary`：业务术语 → 白话解释及在业务中的用途，不映射代码模块或字段。
 
 Markdown 以 `# 标题` 开头；Xin 会写到项目文档目录的对应子目录。
 

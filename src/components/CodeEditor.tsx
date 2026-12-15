@@ -4,6 +4,7 @@ import { Compartment, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { markdown } from "@codemirror/lang-markdown";
 import { oneDark } from "@codemirror/theme-one-dark";
+import { search, searchKeymap, SearchCursor } from "@codemirror/search";
 
 /**
  * 外部文件用的真编辑器（CodeMirror 6）。
@@ -32,12 +33,14 @@ export default function CodeEditor({
   readOnly,
   onChange,
   onSave,
+  highlight,
 }: {
   value: string;
   fmt: string;
   readOnly: boolean;
   onChange: (next: string) => void;
   onSave: () => void;
+  highlight?: { term: string; line?: number | null; nonce: number } | null;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
@@ -56,6 +59,8 @@ export default function CodeEditor({
       doc: value,
       extensions: [
         basicSetup,
+        search({ top: true }),
+        keymap.of(searchKeymap),
         EditorView.lineWrapping,
         ro.current.of([
           EditorState.readOnly.of(readOnly),
@@ -116,6 +121,21 @@ export default function CodeEditor({
       ]),
     });
   }, [readOnly]);
+
+  // 从全局搜索打开文件：定位到命中行/关键字并选中。
+  useEffect(() => {
+    const v = view.current;
+    if (!v || !highlight?.term) return;
+    const doc = v.state.doc;
+    let from = 0;
+    if (highlight.line && highlight.line > 0) from = doc.line(Math.min(highlight.line, doc.lines)).from;
+    const cursor = new SearchCursor(doc, highlight.term, from, from);
+    if (cursor.next()) {
+      const { from, to } = cursor.value;
+      v.dispatch({ selection: { anchor: from, head: to }, effects: EditorView.scrollIntoView(from, { y: "center" }) });
+      v.focus();
+    }
+  }, [highlight]);
 
   return <div className="ext-cm" ref={host} />;
 }

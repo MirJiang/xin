@@ -559,6 +559,7 @@ impl Core {
                                     kind: "page".into(),
                                     title: title.clone(),
                                     snippet,
+                                    line: None,
                                 },
                             ));
                         }

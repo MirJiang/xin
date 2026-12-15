@@ -279,7 +279,11 @@ export default function GridView({
   return (
     <div className="grid-wrap">
       <div className="grid-scroll" ref={scrollRef}>
-        <table className="grid" data-rh={rowHeight} style={{ width: totalWidth, tableLayout: "fixed" }}>
+        <table
+          className="grid"
+          data-rh={rowHeight}
+          style={{ width: "100%", minWidth: totalWidth, tableLayout: "fixed" }}
+        >
           <thead>
             {table.getHeaderGroups().map((hg) => (
               <tr key={hg.id}>

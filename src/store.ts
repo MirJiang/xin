@@ -80,6 +80,8 @@ interface AppState {
   saveState: "idle" | "saving" | "saved";
   /** Opened from search: scroll to / flash this term once the page is rendered. */
   highlight: { pageId: number; term: string } | null;
+  /** 从搜索打开外部文本文件：定位行号并选中关键字。 */
+  extHighlight: { fileId: number; term: string; line?: number | null; nonce: number } | null;
   set: (p: Partial<AppState>) => void;
   toggle: (id: number) => void;
 }
@@ -123,6 +125,7 @@ export const useApp = create<AppState>((set) => ({
   config: null,
   saveState: "idle",
   highlight: null,
+  extHighlight: null,
   set: (p) => set(p),
   toggle: (id) =>
     set((s) => ({ expanded: { ...s.expanded, [id]: !s.expanded[id] } })),

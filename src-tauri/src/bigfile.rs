@@ -11,7 +11,7 @@
 //! 编码：BOM 优先；无 BOM 的 UTF-16 按 NUL 分布猜；其余先按整文件严格校验 UTF-8，
 //! 失败就按 GB18030（Windows 中文 ANSI 的真凶）解。索引缓存按 (路径, mtime, 大小) 失效。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -47,6 +47,114 @@ pub struct LinesChunk {
     pub lines: Vec<String>,
     /// 被截断的超长行数量
     pub truncated: usize,
+}
+
+/// 文件正文命中：0 基行号 + 该行文字。大文件搜索逐批读取，不整篇载入。
+#[derive(Debug)]
+pub struct SearchHit {
+    pub line: u64,
+    pub text: String,
+}
+
+/// 返回待改行的原始字节范围（含换行符），用于只替换目标行、原样复制其余字节。
+pub fn line_ranges(
+    path: &Path,
+    index: &LineIndex,
+    targets: &[u64],
+) -> Result<BTreeMap<u64, (u64, u64)>, String> {
+    let mut out = BTreeMap::new();
+    if targets.is_empty() {
+        return Ok(out);
+    }
+    for &line in targets {
+        if line >= index.lines {
+            return Err(format!("EXT_BAD_LINE:行号超出范围：{}", line + 1));
+        }
+    }
+    let utf16 = index.enc.starts_with("utf-16");
+    let mut reader = BufReader::new(File::open(path).map_err(|e| format!("无法打开文件：{e}"))?);
+    // BOM 不属于第一行内容；范围从数据区开始，写回时前置字节会原样复制。
+    reader.seek(SeekFrom::Start(index.checkpoints[0].1)).map_err(|e| e.to_string())?;
+    let mut current = 0u64;
+    let mut carry: Option<u8> = None;
+    loop {
+        let start = reader.stream_position().map_err(|e| e.to_string())?;
+        let mut end = None;
+        loop {
+            let buf = reader.fill_buf().map_err(|e| format!("无法读取文件：{e}"))?;
+            if buf.is_empty() {
+                break;
+            }
+            let mut found = None;
+            if utf16 {
+                let mut i = 0;
+                if let Some(a) = carry.take() {
+                    let b = buf[0];
+                    if is_utf16_newline(index.enc == "utf-16le", a, b) {
+                        found = Some(1);
+                    } else {
+                        i = 1;
+                    }
+                }
+                if found.is_none() {
+                    while i + 1 < buf.len() {
+                        if is_utf16_newline(index.enc == "utf-16le", buf[i], buf[i + 1]) {
+                            found = Some(i + 2);
+                            break;
+                        }
+                        i += 2;
+                    }
+                    if found.is_none() && (buf.len() - i) % 2 == 1 {
+                        carry = Some(buf[buf.len() - 1]);
+                    }
+                }
+            } else if let Some(i) = buf.iter().position(|&b| b == b'\n') {
+                found = Some(i + 1);
+            }
+            if let Some(n) = found {
+                end = Some(start + n as u64);
+                reader.consume(n);
+                break;
+            }
+            let n = buf.len();
+            reader.consume(n);
+        }
+        let end = end.unwrap_or(index.size);
+        if out.len() < targets.len() && targets.contains(&current) {
+            out.insert(current, (start, end));
+        }
+        if end >= index.size || out.len() == targets.len() {
+            break;
+        }
+        current += 1;
+    }
+    Ok(out)
+}
+
+/// 大文件关键字搜索：按索引分批扫描，每个文件最多返回 max_hits 条。
+pub fn search_lines(
+    path: &Path,
+    index: &LineIndex,
+    terms: &[String],
+    max_hits: usize,
+) -> Result<Vec<SearchHit>, String> {
+    let mut hits = Vec::new();
+    for start in (0..index.lines).step_by(MAX_BATCH_LINES as usize) {
+        let chunk = read_lines(path, index, start, MAX_BATCH_LINES)?;
+        for (i, text) in chunk.lines.iter().enumerate() {
+            let lower = text.to_lowercase();
+            if terms.iter().all(|term| lower.contains(term)) {
+                hits.push(SearchHit {
+                    line: start + i as u64,
+                    text: text.clone(),
+                });
+                if hits.len() >= max_hits {
+                    return Ok(hits);
+                }
+            }
+        }
+    }
+    Ok(hits)
 }
 
 struct CacheEntry {
@@ -676,6 +784,33 @@ mod tests {
         assert_eq!(idx.lines, 600);
         let (lines, _) = read(&p, 511, 2);
         assert_eq!(lines, vec!["第511行：会议纪要", "第512行：会议纪要"]);
+    }
+
+    #[test]
+    fn line_ranges_preserve_crlf_and_utf16() {
+        let p = temp_file("ranges-crlf", b"a\r\nb\r\nc");
+        let idx = index_for(&p).unwrap();
+        let ranges = line_ranges(&p, &idx, &[0, 2]).unwrap();
+        assert_eq!(ranges[&0], (0, 3));
+        assert_eq!(ranges[&2], (6, 7));
+
+        let text = "甲\n乙\n丙";
+        let mut bytes = vec![0xFF, 0xFE];
+        for u in text.encode_utf16() { bytes.extend_from_slice(&u.to_le_bytes()); }
+        let p = temp_file("ranges-utf16", &bytes);
+        let idx = index_for(&p).unwrap();
+        let ranges = line_ranges(&p, &idx, &[0, 1, 2]).unwrap();
+        assert_eq!(ranges[&0], (2, 6));
+        assert_eq!(ranges[&1], (6, 10));
+        assert_eq!(ranges[&2], (10, 12));
+    }
+
+    #[test]
+    fn keyword_search_returns_zero_based_lines() {
+        let p = temp_file("keyword-search", "普通\n关键字甲\n普通\n关键字乙".as_bytes());
+        let idx = index_for(&p).unwrap();
+        let hits = search_lines(&p, &idx, &["关键字".into()], 10).unwrap();
+        assert_eq!(hits.iter().map(|h| h.line).collect::<Vec<_>>(), vec![1, 3]);
     }
 
     #[test]

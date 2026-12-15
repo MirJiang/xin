@@ -1,6 +1,6 @@
 [package]
 name = "xin"
-version = "0.2.7"
+version = "0.2.8"
 description = "Lightweight local-first notes & tasks (clean-room AppFlowy alternative)"
 license = "MIT"
 edition = "2021"
@@ -26,7 +26,7 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
-reqwest = { version = "0.12", features = ["json", "stream"] }
+reqwest = { version = "0.12", features = ["json", "stream", "blocking"] }
 futures-util = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 tauri-plugin-notification = "2.8.1"

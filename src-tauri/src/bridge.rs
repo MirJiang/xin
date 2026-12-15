@@ -127,6 +127,15 @@ fn dispatch(
             gi(args, "start").ok_or("start required")?,
             gi(args, "count").ok_or("count required")?,
         )?)),
+        "ext_big_write" => {
+            let edits: Vec<xin_core::ext::BigLineEdit> = serde_json::from_value(g(args, "edits").cloned().unwrap_or_else(|| json!([]))).unwrap_or_default();
+            Ok(json!(c.ext_big_write(gi(args, "id").ok_or("id required")?, &edits, gi(args, "expectMtime").ok_or("expectMtime required")?)?))
+        }
+        "ext_big_search" => Ok(json!(c.ext_big_search(
+            gi(args, "id").ok_or("id required")?,
+            gs(args, "query").ok_or("query required")?,
+            gi(args, "limit").unwrap_or(100),
+        )?)),
         "ext_write" => Ok(json!(c.ext_write(
             gi(args, "id").ok_or("id required")?,
             gs(args, "text").ok_or("text required")?,

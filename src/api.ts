@@ -32,6 +32,8 @@ export interface Hit {
   kind: string;
   title: string;
   snippet: string;
+  /** 文本正文命中的 1 基行号 */
+  line?: number | null;
 }
 export interface McpSettings {
   enabled: boolean;
@@ -212,6 +214,10 @@ export interface BigFileInfo {
   mtime: number;
   read_only: boolean;
 }
+
+export interface BigLineEdit { line: number; text: string }
+
+export interface BigSearchHit { line: number; text: string }
 
 /** 大文件按行号取回的一批内容 */
 export interface BigFileLines {
@@ -621,6 +627,10 @@ export const api = {
   /** 大文件按 0 基行号取一批行（虚拟滚动按可视区要） */
   extBigLines: (id: number, start: number, count: number) =>
     call<BigFileLines>("ext_big_lines", { id, start, count }),
+  extBigWrite: (id: number, edits: BigLineEdit[], expectMtime: number) =>
+    call<ExtWriteOut>("ext_big_write", { id, edits, expectMtime }),
+  extBigSearch: (id: number, query: string, limit?: number) =>
+    call<BigSearchHit[]>("ext_big_search", { id, query, limit }),
   extWrite: (
     id: number,
     text: string,

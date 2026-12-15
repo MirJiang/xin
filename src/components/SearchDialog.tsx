@@ -93,6 +93,7 @@ export default function SearchDialog({ onOpen }: { onOpen: (id: number, highligh
     set({ searchOpen: false });
     // 外部文件的命中路由到 ext 页签（索引里用独立 id 空间区分 page / ext）
     if (h.kind === "ext") {
+      useApp.setState({ extHighlight: { fileId: h.id, term: q.trim(), line: h.line, nonce: Date.now() } });
       openExtTab(h.id);
       return;
     }
@@ -132,7 +133,7 @@ export default function SearchDialog({ onOpen }: { onOpen: (id: number, highligh
           <input
             ref={inputRef}
             className="search-input"
-            placeholder="搜索页面标题和内容…"
+            placeholder="搜索页面、TXT、日志的标题和关键字…"
             aria-label="搜索页面内容"
             spellCheck={false}
             value={q}
@@ -186,7 +187,7 @@ export default function SearchDialog({ onOpen }: { onOpen: (id: number, highligh
 
         <div className="search-body">
           {q.trim() && shown.length === 0 && (
-            <div className="search-empty">没有命中。换个词试试（支持中文 substring）。</div>
+            <div className="search-empty">没有命中。换个词试试（支持中文关键字）。</div>
           )}
           {shown.map((h, i) => (
             <button
@@ -195,7 +196,7 @@ export default function SearchDialog({ onOpen }: { onOpen: (id: number, highligh
               onMouseEnter={() => setIdx(i)}
               onClick={() => openHit(h)}
             >
-              <span className="hit-title">{h.title}</span>
+              <span className="hit-title">{h.title}{h.line ? <span className="hit-line">第 {h.line} 行</span> : null}</span>
               <span className="hit-snippet">{h.snippet}</span>
             </button>
           ))}

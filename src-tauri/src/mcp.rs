@@ -225,7 +225,7 @@ fn tools() -> Value {
         ),
         {
             "name": "save_module_analysis",
-            "description": "保存单个已确认模块的结构化分析（规则必须带 path/line 证据），默认同时写模块文档。未确认的模块会被拒绝",
+            "description": "保存单个已确认模块的结构化分析（规则必须带 path/line 证据，证据仅后台校验），默认同时写纯中文业务文档，不展示代码位置、接口或数据表等实现细节。未确认的模块会被拒绝",
             "inputSchema": { "type": "object", "properties": {
                 "run_id": { "type": "integer" },
                 "module_key": { "type": "string" },

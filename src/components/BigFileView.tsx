@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { ExternalLink } from "lucide-react";
+import { ChevronDown, ChevronUp, ExternalLink, Save, Search } from "lucide-react";
 import { api } from "../api";
 import type { BigFileInfo } from "../api";
 import { guardReadonlyHtml } from "./ReadonlyBox";
@@ -36,10 +36,16 @@ export default function BigFileView({
   id,
   info,
   onOpenDefault,
+  onSaved,
+  onDirty,
+  highlight,
 }: {
   id: number;
   info: BigFileInfo;
   onOpenDefault: () => void;
+  onSaved: () => void;
+  onDirty: (dirty: boolean) => void;
+  highlight?: { term: string; line?: number | null; nonce: number } | null;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const cache = useRef<Map<number, string[]>>(new Map());
@@ -53,6 +59,19 @@ export default function BigFileView({
   const [truncated, setTruncated] = useState(0);
   const [err, setErr] = useState<string | null>(null);
   const [jump, setJump] = useState("");
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<{ line: number; text: string }[]>([]);
+  const [hitIdx, setHitIdx] = useState(0);
+  const [searching, setSearching] = useState(false);
+  const [edits, setEdits] = useState<Map<number, string>>(new Map());
+  const [editing, setEditing] = useState<{ line: number; text: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [note, setNote] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  const canWrite = !info.read_only;
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => onDirty(edits.size > 0), [edits.size]);
 
   useEffect(() => {
     alive.current = true;
@@ -76,8 +95,8 @@ export default function BigFileView({
   const hasRows = total > 0;
   useEffect(() => {
     const el = scrollRef.current;
-    return el ? guardReadonlyHtml(el) : undefined;
-  }, [hasRows]);
+    return !canWrite && el ? guardReadonlyHtml(el) : undefined;
+  }, [hasRows, canWrite]);
 
   const contentH = Math.min(total * LINE_H, MAX_CANVAS_H);
   const compressed = total * LINE_H > MAX_CANVAS_H;
@@ -158,6 +177,67 @@ export default function BigFileView({
     setScrollTop(next);
   };
 
+  const jumpToLine = (line: number) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const top = compressed && contentH > viewH
+      ? (line / Math.max(1, maxFirst)) * (contentH - viewH)
+      : line * LINE_H;
+    const next = clamp(top, 0, Math.max(0, contentH - viewH));
+    el.scrollTop = next;
+    setScrollTop(next);
+  };
+
+  const runSearch = async (term: string) => {
+    if (!term.trim()) { setHits([]); return; }
+    setSearching(true);
+    try {
+      const found = await api.extBigSearch(id, term, 100);
+      setHits(found);
+      setHitIdx(0);
+      if (found[0]) jumpToLine(found[0].line);
+    } catch (e) {
+      setNote(String(e).replace(/^Error:\s*/, ""));
+    } finally { setSearching(false); }
+  };
+
+  useEffect(() => {
+    if (highlight?.term) {
+      setQuery(highlight.term);
+      void runSearch(highlight.term).then(() => {
+        if (highlight.line) jumpToLine(highlight.line - 1);
+      });
+    }
+    // 只响应新的全局搜索请求，避免普通输入触发整文件扫描。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [highlight?.nonce]);
+
+  const stepHit = (delta: number) => {
+    if (!hits.length) return;
+    const next = (hitIdx + delta + hits.length) % hits.length;
+    setHitIdx(next);
+    jumpToLine(hits[next].line);
+  };
+
+  const applyEdit = () => {
+    if (!editing || !canWrite) return;
+    setEdits((prev) => new Map(prev).set(editing.line, editing.text));
+    setEditing(null);
+  };
+
+  const saveEdits = async () => {
+    if (!edits.size || saving) return;
+    setSaving(true);
+    setNote("");
+    try {
+      await api.extBigWrite(id, [...edits].map(([line, text]) => ({ line, text })), info.mtime);
+      setNote("已保存");
+      onSaved();
+    } catch (e) {
+      setNote(String(e).replace(/^Error:\s*/, ""));
+    } finally { setSaving(false); }
+  };
+
   const lineAt = (n: number) => {
     const chunk = Math.floor(n / CHUNK_LINES) * CHUNK_LINES;
     return cache.current.get(chunk)?.[n - chunk];
@@ -166,11 +246,13 @@ export default function BigFileView({
   const gutterW = Math.max(46, String(Math.max(total, 1)).length * 7 + 18);
   const rows: ReactNode[] = [];
   for (let n = start; n < end; n++) {
-    const text = lineAt(n);
+    const text = edits.get(n) ?? lineAt(n);
     // 超高文件把滚动条按比例压缩，行的落点跟着滚动位置走
     const top = compressed ? scrollTop + (n - first) * LINE_H : n * LINE_H;
     rows.push(
-      <div className="big-row" key={n} style={{ top }}>
+      <div className="big-row" key={n} style={{ top }} onDoubleClick={() => {
+        if (canWrite && text != null && text.length < 16_384) setEditing({ line: n, text });
+      }}>
         <span className="big-no" style={{ width: gutterW }}>
           {n + 1}
         </span>
@@ -184,12 +266,20 @@ export default function BigFileView({
   return (
     <div className="big-view">
       <div className="big-bar">
-        <span className="big-tag">只读</span>
+        <span className="big-tag">{canWrite ? "可编辑" : "只读"}</span>
         <span className="big-meta">
           {fmtBytes(info.bytes)} · {total.toLocaleString()} 行 · {info.enc.toUpperCase()} ·{" "}
           {info.eol.toUpperCase()}
         </span>
-        <span className="big-note">按需加载，不整篇读入</span>
+        <form className="big-find" onSubmit={(e) => { e.preventDefault(); void runSearch(query); }}>
+          <Search size={12} />
+          <input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索关键字" aria-label="搜索文件关键字" />
+          <button type="submit">搜索</button>
+        </form>
+        {hits.length > 0 && <span className="big-hit-count">{hitIdx + 1}/{hits.length}{hits.length === 100 ? "+" : ""}</span>}
+        {hits.length > 0 && <button type="button" title="上一个命中" onClick={() => stepHit(-1)}><ChevronUp size={13} /></button>}
+        {hits.length > 0 && <button type="button" title="下一个命中" onClick={() => stepHit(1)}><ChevronDown size={13} /></button>}
+        {edits.size > 0 && <button type="button" className="big-save" onClick={() => void saveEdits()} disabled={saving}><Save size={13} />{saving ? "保存中" : `保存 ${edits.size} 处修改`}</button>}
         <form className="big-jump" onSubmit={jumpTo}>
           <input
             value={jump}
@@ -215,10 +305,23 @@ export default function BigFileView({
       {total === 0 ? (
         <div className="ext-empty">这个文件是空的。</div>
       ) : (
-        <div className="big-scroll" ref={scrollRef} onScroll={onScroll} tabIndex={0}>
+        <div className="big-scroll" ref={scrollRef} onScroll={onScroll} tabIndex={0} onKeyDown={(e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") { e.preventDefault(); searchRef.current?.focus(); }
+        }}>
           <div className="big-canvas" style={{ height: contentH }}>
             {rows}
             {loading && <div className="big-loading">正在建立行索引…</div>}
+            {editing && (
+              <div className="big-edit" style={{ top: compressed ? scrollTop + (editing.line - first) * LINE_H : editing.line * LINE_H }}>
+                <span className="big-no" style={{ width: gutterW }}>{editing.line + 1}</span>
+                <textarea autoFocus value={editing.text} onChange={(e) => setEditing({ ...editing, text: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); applyEdit(); }
+                    if (e.key === "Escape") setEditing(null);
+                  }} />
+                <button onClick={applyEdit}>确定</button><button onClick={() => setEditing(null)}>取消</button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -229,7 +332,8 @@ export default function BigFileView({
         </span>
         {compressed && <span className="big-foot-warn">超大文件：滚动条按比例定位，可用「跳到行」精确跳转</span>}
         {truncated > 0 && <span className="big-foot-warn">有 {truncated} 行过长，已截断显示</span>}
-        <span className="big-foot-end">大文件只读 · 编辑请用系统程序</span>
+        <span className="big-foot-end">{canWrite ? "双击行编辑 · Ctrl+F 搜索" : "只读 · 编辑请用系统程序"}</span>
+        {(note || searching) && <span className={note.startsWith("EXT_") ? "big-foot-warn" : ""}>{searching ? "搜索中…" : note}</span>}
       </div>
     </div>
   );

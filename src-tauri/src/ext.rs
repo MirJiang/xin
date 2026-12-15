@@ -15,7 +15,8 @@ use crate::core::{Core, ExtSettings};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 /// 超过这个大小就只对前 1MB 求 hash（避免打开大文件时卡住）
@@ -152,6 +153,19 @@ pub struct BigFileLines {
     pub total: i64,
     /// 本批里被截断的超长行数量
     pub truncated: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct BigLineEdit {
+    /// 0 基行号
+    pub line: i64,
+    pub text: String,
+}
+
+#[derive(Serialize, Debug)]
+pub struct BigSearchHit {
+    pub line: i64,
+    pub text: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -656,6 +670,18 @@ fn encode_text(text: &str, enc: &str) -> Vec<u8> {
         "gb18030" => encoding_rs::GB18030.encode(text).0.into_owned(),
         _ => text.as_bytes().to_vec(),
     }
+}
+
+/// 写回大文件的单行片段：BOM 只在文件头保留，不能插到每一行。
+fn encode_line_fragment(text: &str, enc: &str) -> Vec<u8> {
+    let mut out = encode_text(text, enc);
+    let bom = match enc {
+        "utf-8-bom" => 3,
+        "utf-16le" | "utf-16be" => 2,
+        _ => 0,
+    };
+    if bom > 0 { out.drain(..bom); }
+    out
 }
 
 fn utf16_bytes(text: &str, le: bool) -> Vec<u8> {
@@ -1304,6 +1330,7 @@ impl Core {
         }
         self.refresh_ext_text()?;
         let db = self.db()?;
+        let mut out = Vec::new();
         // SQL 先按第一个词粗筛（lower() 只折叠 ASCII；中文不受影响），
         // 精确的 AND、大小写折叠与打分交给 Rust。
         let mut st = db
@@ -1323,15 +1350,34 @@ impl Core {
                 ))
             })
             .map_err(|e| e.to_string())?;
-        let mut out = Vec::new();
         for row in rows {
             let (id, name, mtime, text) = row.map_err(|e| e.to_string())?;
             if let Some((score, snippet)) = crate::search::evaluate(&name, &text, q) {
+                let line = q.terms.iter().find_map(|term| text.to_lowercase().find(term)).map(|pos| text[..pos].bytes().filter(|b| *b == b'\n').count() as i64 + 1);
                 out.push((
                     score,
                     mtime,
-                    crate::search::Hit { id, kind: "ext".into(), title: name, snippet },
+                    crate::search::Hit { id, kind: "ext".into(), title: name, snippet, line },
                 ));
+            }
+        }
+        // 大日志不整篇进缓存：沿稀疏行索引流式扫描，每个文件保留前 20 个正文命中。
+        let large: Vec<(i64, String, String, i64)> = {
+            let mut st = db.prepare("SELECT id,path,name,mtime FROM ext_file WHERE kind IN ('text','md','table') AND bytes>?1 AND missing=0")
+                .map_err(|e| e.to_string())?;
+            let mapped = st.query_map([SEARCH_TEXT_MAX_BYTES], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .map_err(|e| e.to_string())?;
+            mapped.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+        for (id, path, name, mtime) in large {
+            let Ok(index) = crate::bigfile::index_for(&path_of(&path)) else { continue };
+            let Ok(hits) = crate::bigfile::search_lines(&path_of(&path), &index, &q.terms, 20) else { continue };
+            for hit in hits {
+                out.push((40.0 + q.terms.len() as f64, mtime, crate::search::Hit {
+                    id, kind: "ext".into(), title: name.clone(),
+                    snippet: if hit.text.chars().count() > 200 { format!("{}…", hit.text.chars().take(200).collect::<String>()) } else { hit.text },
+                    line: Some(hit.line as i64 + 1),
+                }));
             }
         }
         Ok(out)
@@ -1384,7 +1430,7 @@ impl Core {
             enc: index.enc.clone(),
             eol: index.eol.clone(),
             mtime: mtime_ms(&meta),
-            read_only: true,
+            read_only: !self.cfg.ext.allow_write || !row.writable,
         })
     }
 
@@ -1408,6 +1454,87 @@ impl Core {
             total: index.lines as i64,
             truncated: chunk.truncated as i64,
         })
+    }
+    pub fn ext_big_search(&self, id: i64, query: &str, limit: i64) -> Result<Vec<BigSearchHit>, String> {
+        let row = refresh(self.db()?, id)?;
+        if row.missing { return Err(format!("EXT_GONE:{}", row.path)); }
+        let terms = crate::search::parse_query(query).terms;
+        if terms.is_empty() { return Ok(Vec::new()); }
+        let p = path_of(&row.path);
+        let index = crate::bigfile::index_for(&p)?;
+        Ok(crate::bigfile::search_lines(&p, &index, &terms, limit.clamp(1, 200) as usize)?
+            .into_iter().map(|h| BigSearchHit { line: h.line as i64, text: h.text }).collect())
+    }
+    /// 大文件按行编辑：只替换目标行的原始字节，其余内容原样复制；保存前备份并校验冲突。
+    pub fn ext_big_write(
+        &self,
+        id: i64,
+        edits: &[BigLineEdit],
+        expect_mtime: i64,
+    ) -> Result<WriteOut, String> {
+        let row = refresh(self.db()?, id)?;
+        if !is_text_kind(&row.kind) {
+            return Err("EXT_READONLY:这种格式不支持直接编辑".into());
+        }
+        let p = path_of(&row.path);
+        let meta = std::fs::metadata(&p).map_err(|_| format!("EXT_GONE:{}", row.path))?;
+        if !self.cfg.ext.allow_write || !row.writable {
+            return Err("EXT_READONLY:这个文件被设为只读".into());
+        }
+        if mtime_ms(&meta) != expect_mtime {
+            return Err(format!("EXT_CONFLICT:{}", mtime_ms(&meta)));
+        }
+        let index = crate::bigfile::index_for(&p)?;
+        let targets: Vec<u64> = edits.iter().map(|e| e.line.max(0) as u64).collect();
+        let ranges = crate::bigfile::line_ranges(&p, &index, &targets)?;
+        let tmp = p.with_file_name(format!(".{}.xin-tmp", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+        let result = (|| -> Result<(), String> {
+            let mut src = std::io::BufReader::new(File::open(&p).map_err(|e| e.to_string())?);
+            let mut dst = File::create(&tmp).map_err(|e| format!("无法写入：{e}"))?;
+            let mut cursor = 0u64;
+            for edit in edits {
+                let line = edit.line.max(0) as u64;
+                let (start, end) = ranges[&line];
+                src.seek(SeekFrom::Start(cursor)).map_err(|e| e.to_string())?;
+                let n = std::io::copy(&mut src.by_ref().take(start - cursor), &mut dst).map_err(|e| e.to_string())?;
+                if n != start - cursor { return Err("写入时源文件长度发生变化".into()); }
+                dst.write_all(&encode_line_fragment(&edit.text.replace(['\r', '\n'], ""), &index.enc)).map_err(|e| e.to_string())?;
+                let original_len = end - start;
+                src.seek(SeekFrom::Start(end.saturating_sub(4))).map_err(|e| e.to_string())?;
+                let mut tail = vec![0u8; original_len.min(4) as usize];
+                src.read_exact(&mut tail).map_err(|e| e.to_string())?;
+                let newline_len = if index.enc.starts_with("utf-16") {
+                    if tail.ends_with(if index.enc == "utf-16le" { &[0x0A, 0x00][..] } else { &[0x00, 0x0A][..] }) { 2 } else { 0 }
+                } else if tail.ends_with(b"\r\n") { 2 } else if tail.ends_with(b"\n") { 1 } else { 0 };
+                if newline_len > 0 {
+                    src.seek(SeekFrom::Start(end - newline_len as u64)).map_err(|e| e.to_string())?;
+                    let mut nl = vec![0u8; newline_len];
+                    src.read_exact(&mut nl).map_err(|e| e.to_string())?;
+                    dst.write_all(&nl).map_err(|e| e.to_string())?;
+                }
+                cursor = end;
+            }
+            src.seek(SeekFrom::Start(cursor)).map_err(|e| e.to_string())?;
+            std::io::copy(&mut src, &mut dst).map_err(|e| e.to_string())?;
+            dst.sync_all().ok();
+            Ok(())
+        })();
+        if let Err(e) = result {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        let backup = if self.cfg.ext.backup {
+            backup_file(self.ws()?, id, &p, self.cfg.ext.backup_keep).ok().map(|b| b.to_string_lossy().to_string())
+        } else { None };
+        if let Err(e) = std::fs::rename(&tmp, &p) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("替换原文件失败：{e}"));
+        }
+        let (hash, bytes) = hash_file(&p)?;
+        let mtime = mtime_ms(&std::fs::metadata(&p).map_err(|e| e.to_string())?);
+        touch(self.db()?, id, &row.kind, bytes, &hash, mtime, Some(&index.enc), Some(&index.eol))?;
+        invalidate_ext_text(self.db()?, id);
+        Ok(WriteOut { file: get(self.db()?, id)?, backup })
     }
     pub fn ext_write(
         &self,
@@ -1584,12 +1711,19 @@ mod tests {
         let info = core.ext_big_open(f.id).unwrap();
         assert_eq!(info.lines, 1500);
         assert_eq!(info.enc, "utf-8");
-        assert!(info.read_only);
+        assert!(!info.read_only);
         let chunk = core.ext_big_lines(f.id, 511, 3).unwrap();
         assert_eq!(chunk.total, 1500);
         assert_eq!(chunk.start, 511);
         assert_eq!(chunk.lines, vec!["line 511", "line 512", "line 513"]);
         assert_eq!(chunk.truncated, 0);
+        let out = core.ext_big_write(f.id, &[
+            BigLineEdit { line: 0, text: "first changed".into() },
+            BigLineEdit { line: 1499, text: "last changed".into() },
+        ], info.mtime).unwrap();
+        assert!(out.backup.is_some());
+        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().next(), Some("first changed"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().last(), Some("last changed"));
     }
 
     #[test]
@@ -1598,6 +1732,10 @@ mod tests {
         assert_eq!(detect_eol(b"a\nb\nc"), "lf");
         assert_eq!(apply_eol("a\nb", "crlf"), "a\r\nb");
         assert_eq!(apply_eol("a\r\nb", "lf"), "a\nb");
+        let mut expected = Vec::new();
+        for unit in "甲".encode_utf16() { expected.extend_from_slice(&unit.to_le_bytes()); }
+        assert_eq!(encode_line_fragment("甲", "utf-16le"), expected);
+        assert_eq!(encode_line_fragment("甲", "utf-8-bom"), "甲".as_bytes());
     }
 
     #[test]

@@ -862,6 +862,21 @@ pub fn ext_big_lines(
 }
 
 #[tauri::command]
+pub fn ext_big_write(
+    ctx: Ctx,
+    id: i64,
+    edits: Vec<xin_core::ext::BigLineEdit>,
+    expect_mtime: i64,
+) -> Result<xin_core::ext::WriteOut, String> {
+    lock(&ctx)?.ext_big_write(id, &edits, expect_mtime)
+}
+
+#[tauri::command]
+pub fn ext_big_search(ctx: Ctx, id: i64, query: String, limit: Option<i64>) -> Result<Vec<xin_core::ext::BigSearchHit>, String> {
+    lock(&ctx)?.ext_big_search(id, &query, limit.unwrap_or(100))
+}
+
+#[tauri::command]
 pub fn ext_write(
     ctx: Ctx,
     id: i64,
@@ -1061,7 +1076,7 @@ pub fn all() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
         due_tasks,
         attach_save, attach_path,
         ext_adopt, ext_list, ext_meta, ext_read, ext_write, ext_forget, ext_pin,
-        ext_big_open, ext_big_lines, open_url,
+        ext_big_open, ext_big_lines, ext_big_write, ext_big_search, open_url,
         ext_reveal, ext_open_default, ext_open_dialog, ext_relocate, assets_info,
         md_to_html, csv_parse, ext_highlight, ext_office_preview,
         tabs_save, tabs_list, ws_files, fs_recent, drop_probe,

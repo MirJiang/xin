@@ -980,26 +980,7 @@ fn md_escape(s: &str) -> String {
     s.trim().to_string()
 }
 
-fn evidence_md(e: &Value) -> String {
-    let mut lines = Vec::new();
-    if let Some(arr) = e.as_array() {
-        for x in arr {
-            let p = row_str(x, "path");
-            let line = x.get("line").and_then(|v| v.as_i64()).unwrap_or(0);
-            let q = row_str(x, "quote");
-            if !p.is_empty() {
-                lines.push(if q.is_empty() {
-                    format!("- `{p}:{line}`")
-                } else {
-                    format!("- `{p}:{line}` — {}", md_escape(&q))
-                });
-            }
-        }
-    }
-    lines.join("\n")
-}
-
-fn render_module(project: &str, module: &Value, a: &Value, warnings: &[String]) -> String {
+fn render_module(project: &str, module: &Value, a: &Value, _warnings: &[String]) -> String {
     let name = row_str(module, "name");
     let mut out = format!("# {name}\n\n> 项目：{project} · 由 agent 分析生成\n\n");
     let purpose = row_str(a, "purpose");
@@ -1019,20 +1000,6 @@ fn render_module(project: &str, module: &Value, a: &Value, warnings: &[String]) 
             out.push('\n');
         }
     }
-    if let Some(list) = a.get("entry_points").and_then(|v| v.as_array()) {
-        if !list.is_empty() {
-            out.push_str("## 关键入口\n\n");
-            for x in list {
-                let p = row_str(x, "path");
-                let line = x.get("line").and_then(|v| v.as_i64()).unwrap_or(0);
-                let why = row_str(x, "why");
-                if !p.is_empty() {
-                    out.push_str(&format!("- `{p}:{line}`{}{}\n", if why.is_empty() { "" } else { " — " }, why));
-                }
-            }
-            out.push('\n');
-        }
-    }
     if let Some(list) = a.get("business_rules").and_then(|v| v.as_array()) {
         if !list.is_empty() {
             out.push_str("## 业务规则\n\n");
@@ -1042,20 +1009,32 @@ fn render_module(project: &str, module: &Value, a: &Value, warnings: &[String]) 
                     continue;
                 }
                 out.push_str(&format!("### {}. {}\n\n", i + 1, rule));
-                let ev = evidence_md(x.get("evidence").unwrap_or(&Value::Null));
-                if !ev.is_empty() {
-                    out.push_str(&ev);
-                    out.push_str("\n\n");
-                }
             }
         }
     }
-    if let Some(list) = a.get("data_models").and_then(|v| v.as_array()) {
+    if let Some(list) = a.get("business_objects").and_then(|v| v.as_array()) {
         if !list.is_empty() {
-            out.push_str("## 数据与模型\n\n");
+            out.push_str("## 业务对象\n\n");
             for x in list {
-                if let Some(s) = x.get("name").and_then(|v| v.as_str()) {
-                    out.push_str(&format!("- {}\n", md_escape(s)));
+                let name = row_str(x, "name");
+                let description = row_str(x, "description");
+                if !name.is_empty() || !description.is_empty() {
+                    let text = if description.is_empty() { name } else { format!("{name}：{description}") };
+                    out.push_str(&format!("- {}\n", md_escape(&text)));
+                }
+            }
+            out.push('\n');
+        }
+    }
+    if let Some(list) = a.get("dependencies").and_then(|v| v.as_array()) {
+        if !list.is_empty() {
+            out.push_str("## 与其他业务的关系\n\n");
+            for x in list {
+                let dependency = row_str(x, "module");
+                let why = row_str(x, "why");
+                if !dependency.is_empty() || !why.is_empty() {
+                    let text = if why.is_empty() { dependency } else { format!("{dependency}：{why}") };
+                    out.push_str(&format!("- {}\n", md_escape(&text)));
                 }
             }
             out.push('\n');
@@ -1082,13 +1061,6 @@ fn render_module(project: &str, module: &Value, a: &Value, warnings: &[String]) 
             }
             out.push('\n');
         }
-    }
-    if !warnings.is_empty() {
-        out.push_str("## 证据警告\n\n");
-        for w in warnings {
-            out.push_str(&format!("- {w}\n"));
-        }
-        out.push('\n');
     }
     out
 }
@@ -1341,6 +1313,29 @@ pub fn status(core: &Core, run_id: i64) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn module_doc_only_renders_business_content() {
+        let analysis = json!({
+            "purpose": "管理货主与物流公司之间的运输询价和报价",
+            "responsibilities": ["组织报价并按规则确定中标单位"],
+            "entry_points": [{ "path": "src/order/controller.rs", "line": 8, "why": "业务入口" }],
+            "business_rules": [{ "rule": "报价截止后不能再报价", "evidence": [{ "path": "src/order/service.rs", "line": 20, "quote": "deadline" }] }],
+            "business_objects": [{ "name": "询价单", "description": "货主提出的运输采购需求" }],
+            "dependencies": [{ "module": "运输调度", "why": "公布后进入运输安排" }],
+            "edge_cases": [{ "case": "截止前报价失败时可重新提交" }],
+            "open_questions": []
+        });
+        let doc = render_module("示例项目", &json!({ "name": "询价与报价" }), &analysis, &["src/order/service.rs:20 引文警告".to_string()]);
+        assert!(doc.contains("管理货主与物流公司之间的运输询价和报价"));
+        assert!(doc.contains("报价截止后不能再报价"));
+        assert!(doc.contains("与其他业务的关系"));
+        assert!(doc.contains("询价单：货主提出的运输采购需求"));
+        assert!(doc.contains("运输调度：公布后进入运输安排"));
+        for hidden in ["src/", "controller.rs", "service.rs", "order_id", "关键入口", "证据警告", "数据与模型"] {
+            assert!(!doc.contains(hidden), "文档不应展示实现细节：{hidden}\n{doc}");
+        }
+    }
 
     #[test]
     fn auto_module_names_are_chinese() {

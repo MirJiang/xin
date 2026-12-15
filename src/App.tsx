@@ -314,6 +314,8 @@ function Shell() {
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const key = e.key.toLowerCase();
       if (key !== "p" && key !== "f") return;
+      // 文本/日志编辑器自己处理 Ctrl+F，避免两层搜索面板同时弹出。
+      if (key === "f" && e.target instanceof Element && e.target.closest(".cm-content, .big-scroll")) return;
       e.preventDefault();
       set({ searchOpen: true });
     };

@@ -22,6 +22,8 @@ pub struct Hit {
     pub kind: String,
     pub title: String,
     pub snippet: String,
+    /// 文本文件正文命中所在的 1 基行号；页面标题/正文命中为 null。
+    pub line: Option<i64>,
 }
 
 /// A query split on whitespace and case-folded. Every term must appear in the title or

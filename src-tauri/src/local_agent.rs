@@ -5,8 +5,9 @@
 use crate::core::AgentInfo;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -512,6 +513,7 @@ impl Event {
     }
 }
 
+#[derive(Clone)]
 pub struct TurnReq {
     pub stream_id: String,
     pub agent: AgentInfo,
@@ -585,6 +587,14 @@ struct ParseState {
     done: bool,
     cost: f64,
     usage: Value,
+    /// OpenCode 服务端事件：partID -> text/reasoning/tool
+    opencode_parts: HashMap<String, String>,
+    /// 已经收到过 delta 的分片，最终整段更新不再重复输出
+    opencode_deltas: HashSet<String>,
+    /// 工具事件按 partID 去重
+    opencode_tools: HashSet<String>,
+    /// 只把 assistant 消息的分片作为回答输出
+    opencode_assistant_messages: HashSet<String>,
 }
 
 fn parse_claude_line(line: &str, st: &mut ParseState) -> Vec<Event> {
@@ -722,6 +732,7 @@ fn parse_claude_line(line: &str, st: &mut ParseState) -> Vec<Event> {
     ev
 }
 
+#[cfg(test)]
 fn parse_opencode_line(line: &str, st: &mut ParseState) -> Vec<Event> {
     let Ok(v) = serde_json::from_str::<Value>(line) else {
         return Vec::new();
@@ -793,6 +804,122 @@ fn parse_opencode_line(line: &str, st: &mut ParseState) -> Vec<Event> {
                 .unwrap_or("agent 报错")
                 .to_string();
             ev.push(e);
+        }
+        _ => {}
+    }
+    ev
+}
+
+fn parse_opencode_event(line: &str, st: &mut ParseState) -> Vec<Event> {
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return Vec::new();
+    };
+    let props = &v["properties"];
+    if let Some(sid) = props.get("sessionID").and_then(|x| x.as_str()) {
+        if !sid.is_empty() {
+            st.session = sid.to_string();
+        }
+    }
+    let mut ev = Vec::new();
+    match v.get("type").and_then(|x| x.as_str()).unwrap_or("") {
+        "message.updated" => {
+            let info = &props["info"];
+            if info.get("role").and_then(|x| x.as_str()) == Some("assistant") {
+                if let Some(id) = info.get("id").and_then(|x| x.as_str()) {
+                    st.opencode_assistant_messages.insert(id.to_string());
+                }
+            }
+        }
+        "message.part.updated" => {
+            let part = &props["part"];
+            let message_id = part.get("messageID").and_then(|x| x.as_str()).unwrap_or("");
+            if !message_id.is_empty() && !st.opencode_assistant_messages.contains(message_id) {
+                return ev;
+            }
+            let part_id = part.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let part_type = part.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            if !part_id.is_empty() {
+                st.opencode_parts.insert(part_id.to_string(), part_type.to_string());
+            }
+            match part_type {
+                "text" | "reasoning" => {
+                    let already_streamed = st.opencode_deltas.contains(part_id);
+                    let text = part.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                    if !already_streamed && !text.is_empty() {
+                        if part_type == "text" {
+                            st.text.push_str(text);
+                        }
+                        let mut out = Event::new(if part_type == "text" { "delta" } else { "thinking" });
+                        out.text = text.to_string();
+                        ev.push(out);
+                    }
+                }
+                "tool" => {
+                    if !part_id.is_empty() && st.opencode_tools.insert(part_id.to_string()) {
+                        let mut out = Event::new("tool");
+                        out.name = part.get("tool").and_then(|x| x.as_str()).unwrap_or("tool").to_string();
+                        out.detail = part
+                            .get("state")
+                            .and_then(|s| s.get("title").or_else(|| s.get("input")))
+                            .map(|value| match value {
+                                Value::String(s) => s.chars().take(160).collect(),
+                                other => tool_detail(other),
+                            })
+                            .unwrap_or_default();
+                        ev.push(out);
+                    }
+                }
+                "step-finish" => {
+                    if let Some(cost) = part.get("cost").and_then(|x| x.as_f64()) {
+                        st.cost = cost;
+                    }
+                    if let Some(tokens) = part.get("tokens") {
+                        st.usage = tokens.clone();
+                    }
+                }
+                _ => {}
+            }
+        }
+        "message.part.delta" => {
+            let message_id = props.get("messageID").and_then(|x| x.as_str()).unwrap_or("");
+            if !message_id.is_empty() && !st.opencode_assistant_messages.contains(message_id) {
+                return ev;
+            }
+            let part_id = props.get("partID").and_then(|x| x.as_str()).unwrap_or("");
+            let field = props.get("field").and_then(|x| x.as_str()).unwrap_or("");
+            let delta = props.get("delta").and_then(|x| x.as_str()).unwrap_or("");
+            let part_type = st.opencode_parts.get(part_id).map(String::as_str).unwrap_or("");
+            if field == "text" && !delta.is_empty() && matches!(part_type, "text" | "reasoning") {
+                st.opencode_deltas.insert(part_id.to_string());
+                if part_type == "text" {
+                    st.text.push_str(delta);
+                }
+                let mut out = Event::new(if part_type == "text" { "delta" } else { "thinking" });
+                out.text = delta.to_string();
+                ev.push(out);
+            }
+        }
+        "session.idle" => {
+            st.done = true;
+            let mut done = Event::new("done");
+            done.session_id = st.session.clone();
+            done.text = st.text.clone();
+            done.cost = st.cost;
+            done.usage = st.usage.clone();
+            ev.push(done);
+        }
+        "session.error" => {
+            let mut out = Event::new("error");
+            out.error = props
+                .get("error")
+                .and_then(|error| {
+                    error.get("message").and_then(|x| x.as_str())
+                        .or_else(|| error.get("name").and_then(|x| x.as_str()))
+                        .or_else(|| error.as_str())
+                })
+                .unwrap_or("OpenCode 执行失败")
+                .to_string();
+            ev.push(out);
         }
         _ => {}
     }
@@ -1136,30 +1263,202 @@ fn claude_cmd(req: &TurnReq, mcp: &Option<PathBuf>, extra_dirs: &[PathBuf]) -> C
     cmd
 }
 
-fn opencode_cmd(req: &TurnReq) -> Command {
+fn opencode_server(req: TurnReq, emit: Arc<dyn Fn(Event) + Send + Sync>) -> Result<(), String> {
+    use reqwest::blocking::Client;
+
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("选择 OpenCode 端口失败：{e}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    drop(listener);
+
     let mut cmd = command_for(Path::new(&req.agent.path));
-    cmd.args(["run", "--format", "json", "--dir"]).arg(&req.cwd);
-    if let Some(resume) = req.resume.as_deref().filter(|s| !s.is_empty()) {
-        cmd.args(["--session", resume]);
-    }
-    if let Some(model) = req.model.as_deref().filter(|s| !s.is_empty()) {
-        cmd.args(["--model", model]);
-    }
+    cmd.args(["serve", "--hostname", "127.0.0.1", "--port", &port.to_string()])
+        .current_dir(&req.cwd)
+        .env_remove("OPENCODE_SERVER_PASSWORD")
+        .env_remove("OPENCODE_SERVER_USERNAME")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
     match req.permission.as_str() {
         "read" => {
-            cmd.args(["--agent", "plan"]);
             cmd.env("OPENCODE_PERMISSION", r#"{"edit":"deny","bash":"deny"}"#);
         }
         "full" => {
-            cmd.arg("--auto");
-            cmd.env("OPENCODE_PERMISSION", r#"{"edit":"allow","bash":"allow"}"#);
+            cmd.env("OPENCODE_PERMISSION", r#"{"*":"allow"}"#);
         }
         _ => {
             cmd.env("OPENCODE_PERMISSION", r#"{"edit":"deny","bash":"deny"}"#);
         }
     }
-    cmd.arg(&req.prompt);
-    cmd
+    quiet(&mut cmd);
+    let mut child = cmd.spawn().map_err(|e| format!("启动 OpenCode 服务失败：{e}"))?;
+    let stderr = child.stderr.take();
+    let last_output = Arc::new(AtomicU64::new(now_ms()));
+    let proc = Arc::new(Mutex::new(StreamProc {
+        child,
+        canceled: false,
+        stop_note: None,
+        last_output: last_output.clone(),
+    }));
+    streams()
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(req.stream_id.clone(), proc.clone());
+    spawn_watchdog(req.stream_id.clone());
+
+    let stderr_buf = Arc::new(Mutex::new(String::new()));
+    if let Some(err) = stderr {
+        let buffer = stderr_buf.clone();
+        let beat = last_output.clone();
+        std::thread::spawn(move || {
+            for_each_line(BufReader::new(err), |line| {
+                beat.store(now_ms(), Ordering::Relaxed);
+                let mut text = buffer.lock().unwrap();
+                if text.len() < 8192 {
+                    text.push_str(line);
+                    text.push('\n');
+                }
+            });
+        });
+    }
+
+    let stream_id = req.stream_id.clone();
+    let base = format!("http://127.0.0.1:{port}");
+    let emit2 = emit.clone();
+    let stderr2 = stderr_buf.clone();
+    let beat2 = last_output.clone();
+    std::thread::spawn(move || {
+        let mut st = ParseState::default();
+        let mut failure = None;
+        let api_client = Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        let ready_client = Client::builder()
+            .timeout(Duration::from_millis(500))
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        let mut ready = false;
+        for _ in 0..120 {
+            if ready_client.get(format!("{base}/session")).send().map(|r| r.status().is_success()).unwrap_or(false) {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if !ready {
+            let detail = stderr2.lock().map(|s| s.trim().to_string()).unwrap_or_default();
+            failure = Some(if detail.is_empty() { "OpenCode 服务启动超时".to_string() } else { detail.chars().take(600).collect() });
+        }
+
+        let mut session_id = req.resume.clone().unwrap_or_default();
+        if failure.is_none() && (session_id.is_empty()
+            || !api_client.get(format!("{base}/session/{session_id}")).send().map(|r| r.status().is_success()).unwrap_or(false))
+        {
+            match api_client.post(format!("{base}/session")).json(&json!({})).send() {
+                Ok(response) if response.status().is_success() => {
+                    session_id = response.json::<Value>().ok().and_then(|v| v.get("id").and_then(|x| x.as_str()).map(str::to_string)).unwrap_or_default();
+                }
+                Ok(response) => failure = Some(format!("创建 OpenCode 会话失败（{}）", response.status())),
+                Err(error) => failure = Some(format!("创建 OpenCode 会话失败：{error}")),
+            }
+        }
+        if failure.is_none() && session_id.is_empty() {
+            failure = Some("OpenCode 没有返回会话编号".into());
+        }
+
+        let event_client = Client::new();
+        let mut event_response = None;
+        if failure.is_none() {
+            match event_client.get(format!("{base}/event")).send() {
+                Ok(response) if response.status().is_success() => event_response = Some(response),
+                Ok(response) => failure = Some(format!("订阅 OpenCode 事件失败（{}）", response.status())),
+                Err(error) => failure = Some(format!("订阅 OpenCode 事件失败：{error}")),
+            }
+        }
+
+        if failure.is_none() {
+            st.session = session_id.clone();
+            let mut started = Event::new("started");
+            started.session_id = session_id.clone();
+            emit2(started);
+
+            let mut body = json!({
+                "parts": [{ "type": "text", "text": req.prompt }],
+                "agent": if req.permission == "read" { "plan" } else { "build" }
+            });
+            if let Some(model) = req.model.as_deref().filter(|model| !model.is_empty()) {
+                if let Some((provider, model_id)) = model.split_once('/') {
+                    body["model"] = json!({ "providerID": provider, "modelID": model_id });
+                }
+            }
+            let prompt_url = format!("{base}/session/{session_id}/message");
+            let prompt_client = api_client.clone();
+            let prompt_failure = Arc::new(Mutex::new(None::<String>));
+            let prompt_failure2 = prompt_failure.clone();
+            std::thread::spawn(move || {
+                if let Ok(response) = prompt_client.post(prompt_url).json(&body).send() {
+                    if !response.status().is_success() {
+                        *prompt_failure2.lock().unwrap() = Some(format!("OpenCode 提交任务失败（{}）", response.status()));
+                    }
+                }
+            });
+
+            if let Some(response) = event_response {
+                for line in BufReader::new(response).lines() {
+                    let Ok(line) = line else { break };
+                    beat2.store(now_ms(), Ordering::Relaxed);
+                    let Some(data) = line.strip_prefix("data: ") else { continue };
+                    if let Some(error) = prompt_failure.lock().unwrap().clone() {
+                        failure = Some(error);
+                        break;
+                    }
+                    for event in parse_opencode_event(data, &mut st) {
+                        let is_done = event.kind == "done";
+                        let is_error = event.kind == "error";
+                        if is_error {
+                            failure = Some(event.error.clone());
+                        }
+                        emit_stream_event(event, &emit2, 24);
+                        if is_done || is_error {
+                            break;
+                        }
+                    }
+                    if st.done || failure.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let (canceled, stop_note) = {
+            let pid = {
+                let guard = proc.lock().unwrap();
+                guard.child.id()
+            };
+            #[cfg(windows)]
+            {
+                let mut kill = Command::new("taskkill");
+                kill.args(["/PID", &pid.to_string(), "/T", "/F"]).stdout(Stdio::null()).stderr(Stdio::null());
+                quiet(&mut kill);
+                let _ = kill.status();
+            }
+            #[cfg(not(windows))]
+            let _ = pid;
+            let mut guard = proc.lock().unwrap();
+            let _ = guard.child.kill();
+            let _ = guard.child.wait();
+            (guard.canceled, guard.stop_note.clone())
+        };
+        streams().lock().ok().and_then(|mut map| map.remove(&stream_id));
+        if !st.done {
+            if failure.is_none() {
+                let detail = stderr2.lock().map(|s| s.trim().to_string()).unwrap_or_default();
+                failure = Some(if detail.is_empty() { "OpenCode 事件流已断开".into() } else { detail.chars().take(600).collect() });
+            }
+            emit_done(&emit2, &st, canceled, stop_note, failure);
+        }
+    });
+    Ok(())
 }
 
 fn codex_cmd(req: &TurnReq) -> Command {
@@ -1257,6 +1556,27 @@ fn parse_text_line(line: &str, st: &mut ParseState) -> Vec<Event> {
     vec![out]
 }
 
+/// 原生增量事件原样透传；只能返回整段文本的 Agent 自动拆成连续增量。
+/// 这样前端不需要区分 Agent 类型，所有回答都会逐步显示。
+fn emit_stream_event(event: Event, emit: &Arc<dyn Fn(Event) + Send + Sync>, delay_ms: u64) {
+    if event.kind != "delta" || event.text.chars().count() <= 32 {
+        emit(event);
+        return;
+    }
+    let chars: Vec<char> = event.text.chars().collect();
+    let chunk_size = 24;
+    let chunks = (chars.len() + chunk_size - 1) / chunk_size;
+    let delay = (1800 / chunks as u64).clamp(4, 24).min(delay_ms);
+    for part in chars.chunks(chunk_size) {
+        let mut out = event.clone();
+        out.text = part.iter().collect();
+        emit(out);
+        if delay > 0 {
+            std::thread::sleep(Duration::from_millis(delay));
+        }
+    }
+}
+
 fn run_stream(
     mut cmd: Command,
     req: &TurnReq,
@@ -1322,7 +1642,7 @@ fn run_stream(
                     if ev.kind == "done" {
                         clean_mcp(&cleanup2);
                     }
-                    emit2(ev);
+                    emit_stream_event(ev, &emit2, 24);
                 }
             });
         }
@@ -1412,7 +1732,7 @@ pub fn start_turn(
                 let mcp = if req.with_mcp { write_mcp_config(&req.stream_id) } else { None };
                 (claude_cmd(&req, &mcp, &extra_dirs), parse_claude_line, mcp)
             }
-            "opencode" => (opencode_cmd(&req), parse_opencode_line, None),
+            "opencode" => return opencode_server(req.clone(), emit.clone()),
             "codex" => (codex_cmd(&req), parse_codex_line, None),
             "gemini" => (gemini_cmd(&req), parse_gemini_line, None),
             "cursor" => (cursor_cmd(&req), parse_claude_line, None),
@@ -1480,6 +1800,48 @@ pub fn cancel_all() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_final_text_is_streamed_for_every_agent() {
+        let (tx, rx) = mpsc::channel();
+        let emit: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(move |event| {
+            tx.send(event).unwrap();
+        });
+        let mut event = Event::new("delta");
+        event.text = "流".repeat(100);
+        emit_stream_event(event, &emit, 0);
+        drop(emit);
+        let parts: Vec<Event> = rx.iter().collect();
+        assert!(parts.len() > 1, "整段文本必须拆成多个增量");
+        assert_eq!(parts.iter().map(|part| part.text.as_str()).collect::<String>(), "流".repeat(100));
+    }
+
+    #[test]
+    fn opencode_server_events_stream_deltas_without_duplicate_final_text() {
+        let mut st = ParseState::default();
+        let user_part = r#"{"type":"message.part.updated","properties":{"sessionID":"ses_1","part":{"id":"prt_user","messageID":"msg_user","type":"text","text":"用户的问题"}}}"#;
+        assert!(parse_opencode_event(user_part, &mut st).is_empty());
+        assert!(st.text.is_empty());
+        let assistant = r#"{"type":"message.updated","properties":{"sessionID":"ses_1","info":{"id":"msg_assistant","role":"assistant"}}}"#;
+        assert!(parse_opencode_event(assistant, &mut st).is_empty());
+        let started = r#"{"type":"message.part.updated","properties":{"sessionID":"ses_1","part":{"id":"prt_1","messageID":"msg_assistant","type":"text","text":""}}}"#;
+        assert!(parse_opencode_event(started, &mut st).is_empty());
+        let first = r#"{"type":"message.part.delta","properties":{"sessionID":"ses_1","partID":"prt_1","field":"text","delta":"物流"}}"#;
+        let ev = parse_opencode_event(first, &mut st);
+        assert_eq!(ev[0].kind, "delta");
+        assert_eq!(ev[0].text, "物流");
+        let second = r#"{"type":"message.part.delta","properties":{"sessionID":"ses_1","partID":"prt_1","field":"text","delta":"运输"}}"#;
+        let ev = parse_opencode_event(second, &mut st);
+        assert_eq!(ev[0].text, "运输");
+        assert_eq!(st.text, "物流运输");
+        let finished = r#"{"type":"message.part.updated","properties":{"sessionID":"ses_1","part":{"id":"prt_1","type":"text","text":"物流运输"}}}"#;
+        assert!(parse_opencode_event(finished, &mut st).is_empty());
+        let idle = r#"{"type":"session.idle","properties":{"sessionID":"ses_1"}}"#;
+        let ev = parse_opencode_event(idle, &mut st);
+        assert_eq!(ev[0].kind, "done");
+        assert_eq!(ev[0].text, "物流运输");
+        assert!(st.done);
+    }
 
     #[test]
     fn opencode_wire_parses_text_tool_and_session() {

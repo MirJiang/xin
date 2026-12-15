@@ -41,6 +41,7 @@ function shortPath(p: string, max = 64) {
 
 export default function FilePane({ id }: { id: number }) {
   const set = useApp((s) => s.set);
+  const extHighlight = useApp((s) => s.extHighlight);
   const setExtDirty = useApp((s) => s.setExtDirty);
   const [file, setFile] = useState<ExtFile | null>(null);
   const [big, setBig] = useState<BigFileInfo | null>(null);
@@ -66,6 +67,7 @@ export default function FilePane({ id }: { id: number }) {
   const isText = file ? TEXT_KINDS.has(file.kind) : false;
   const bigMode = big != null;
   const canWrite = !!file && isText && file.writable && !bigMode;
+  const canEditBig = !!file && isText && file.writable && bigMode;
   /** 有没有第二种显示方式（md 渲染 / csv 表格 / 代码只读高亮）；大文件只走只读行视图 */
   const canPreview = !!file?.preview && !bigMode;
   const previewLabel = file?.preview === "table" ? "表格" : file?.preview === "code" ? "高亮" : "预览";
@@ -391,6 +393,9 @@ export default function FilePane({ id }: { id: number }) {
               id={id}
               info={big}
               onOpenDefault={() => void api.extOpenDefault(id)}
+              onSaved={() => void load(true)}
+              onDirty={(value) => setExtDirty(id, value)}
+              highlight={extHighlight?.fileId === id ? extHighlight : null}
             />
           )}
 
@@ -402,6 +407,7 @@ export default function FilePane({ id }: { id: number }) {
               readOnly={!canWrite}
               onChange={onChange}
               onSave={() => void save()}
+              highlight={extHighlight?.fileId === id ? extHighlight : null}
             />
           )}
 
@@ -627,7 +633,7 @@ export default function FilePane({ id }: { id: number }) {
             )}
             <span>{fmtBytes(file.bytes)}</span>
             {isText && status && <span className={dirty || conflict != null ? "ext-dirty" : ""}>{status}</span>}
-            {!canWrite && isText && <span className="ext-ro">只读</span>}
+            {!canWrite && !canEditBig && isText && <span className="ext-ro">只读</span>}
             {file.preview === "md" && mode === "preview" && !bigMode && (
               <span className="ext-hint" title="链接不会在应用里跳转；按住 Ctrl 再点击，用系统浏览器打开">
                 Ctrl+点击链接用浏览器打开
