@@ -6,6 +6,7 @@ import { confirmDialog, promptDialog } from "../confirm";
 import { extAssetUrl, useApp } from "../store";
 import BigFileView from "./BigFileView";
 import CodeEditor from "./CodeEditor";
+import MarkdownPreviewEditor from "./MarkdownPreviewEditor";
 import { ReadonlyBox } from "./ReadonlyBox";
 
 /**
@@ -63,6 +64,9 @@ export default function FilePane({ id }: { id: number }) {
   const [officeErr, setOfficeErr] = useState<string | null>(null);
   const [sheetIdx, setSheetIdx] = useState(0);
   const saveRef = useRef<() => void>(() => {});
+  const [previewReset, setPreviewReset] = useState(0);
+  const [mdSyncing, setMdSyncing] = useState(false);
+  const dirtyRef = useRef(false);
 
   const isText = file ? TEXT_KINDS.has(file.kind) : false;
   const bigMode = big != null;
@@ -79,39 +83,71 @@ export default function FilePane({ id }: { id: number }) {
         setErr(null);
         setConflict(null);
         setDirty(false);
+        dirtyRef.current = false;
         setNote(null);
         setLoadFailed(false);
       }
       try {
         const f = await api.extMeta(id);
-        setFile(f);
-        setBig(null);
+        let nextBig: BigFileInfo | null = null;
+        let nextText = "";
+        let nextSnap: Snap | null = null;
+        let nextEnc = "utf-8";
+        let nextEol: "lf" | "crlf" = "lf";
         let wentBig = false;
         if (TEXT_KINDS.has(f.kind)) {
           try {
             const t = await api.extRead(id);
-            setText(t.text);
-            setSnap({ mtime: t.mtime, hash: t.hash });
-            setEnc(t.enc);
-            setEol(t.eol === "crlf" ? "crlf" : "lf");
+            nextText = t.text;
+            nextSnap = { mtime: t.mtime, hash: t.hash };
+            nextEnc = t.enc;
+            nextEol = t.eol === "crlf" ? "crlf" : "lf";
           } catch (e) {
             const msg = String(e).replace(/^Error:\s*/, "");
             if (!msg.startsWith("EXT_TOO_LARGE")) throw e;
             // 超过 max_text_mb：整篇读进来会拖垮编辑器，改走只读分块视图
             const info = await api.extBigOpen(id);
-            setBig(info);
-            setText("");
-            setEnc(info.enc);
-            setEol(info.eol === "crlf" ? "crlf" : "lf");
+            nextBig = info;
+            nextEnc = info.enc;
+            nextEol = info.eol === "crlf" ? "crlf" : "lf";
             wentBig = true;
           }
+        }
+        // 静默重载不能覆盖用户刚开始的输入；HTML 渲染期间也先锁住编辑入口。
+        if (silent && dirtyRef.current) {
+          setNote("本地有未保存修改，未自动重载磁盘版本");
+          return false;
+        }
+        let nextHtml: string | null = null;
+        if (!wentBig && f.preview === "md") {
+          if (silent) setMdSyncing(true);
+          nextHtml = await api.mdToHtml(nextText);
+          if (silent && dirtyRef.current) {
+            setMdSyncing(false);
+            setNote("本地有未保存修改，未自动重载磁盘版本");
+            return false;
+          }
+        }
+        // text/snap/html 与重置令牌同批提交：预览不会出现“新 snap + 旧正文”的半同步状态。
+        setFile(f);
+        setBig(nextBig);
+        setText(nextText);
+        setSnap(nextSnap);
+        setEnc(nextEnc);
+        setEol(nextEol);
+        if (nextHtml !== null) {
+          setHtml(nextHtml);
+          setPreviewReset((value) => value + 1);
         }
         // Markdown 默认预览，CSV/TSV 默认表格，大文件使用只读行视图。
         const opensInPreview = !wentBig && (f.preview === "md" || f.kind === "table");
         setMode(opensInPreview ? "preview" : "source");
+        setMdSyncing(false);
         setLoadFailed(false);
         setState("ready");
+        return true;
       } catch (e) {
+        setMdSyncing(false);
         // bridge 模式会把错误包成 Error("...")；Tauri 模式直接是字符串。统一掉前缀再判错误码。
         const msg = String(e).replace(/^Error:\s*/, "");
         setLoadFailed(true);
@@ -122,6 +158,7 @@ export default function FilePane({ id }: { id: number }) {
           setState("error");
           setErr(msg);
         }
+        return false;
       }
     },
     [id],
@@ -132,6 +169,9 @@ export default function FilePane({ id }: { id: number }) {
   }, [load]);
 
   // 脏标记同步给页签条
+  useEffect(() => {
+    dirtyRef.current = dirty;
+  }, [dirty]);
   useEffect(() => {
     setExtDirty(id, dirty);
   }, [dirty, id, setExtDirty]);
@@ -145,6 +185,7 @@ export default function FilePane({ id }: { id: number }) {
       setFile(out.file);
       setSnap({ mtime: out.file.mtime, hash: out.file.hash ?? "" });
       setDirty(false);
+      dirtyRef.current = false;
       setConflict(null);
       setState("saved");
       setNote(out.backup ? "已保存，覆盖前备份到 .app/ext-backup" : "已保存");
@@ -181,8 +222,7 @@ export default function FilePane({ id }: { id: number }) {
         const f = await api.extMeta(id);
         if (f.missing) return;
         if (snap && f.mtime !== snap.mtime) {
-          await load(true);
-          setNote("磁盘上的文件被外部改过，已自动重新载入");
+          if (await load(true)) setNote("磁盘上的文件被外部改过，已自动重新载入");
         }
       } catch {
         /* 轮询失败不影响编辑 */
@@ -252,6 +292,7 @@ export default function FilePane({ id }: { id: number }) {
       setSnap({ mtime: out.file.mtime, hash: out.file.hash ?? "" });
       setConflict(null);
       setDirty(false);
+      dirtyRef.current = false;
       setState("saved");
       setNote("已覆盖磁盘上的版本（旧版已备份）");
     } catch (e) {
@@ -284,6 +325,7 @@ export default function FilePane({ id }: { id: number }) {
   const onChange = (v: string) => {
     setText(v);
     setDirty(true);
+    dirtyRef.current = true;
     setState("ready");
     setNote(null);
   };
@@ -293,7 +335,9 @@ export default function FilePane({ id }: { id: number }) {
       ? "有冲突"
       : dirty
         ? "未保存"
-        : state === "saving"
+        : mdSyncing
+          ? "正在同步…"
+          : state === "saving"
           ? "保存中…"
           : canWrite
             ? "已保存"
@@ -404,7 +448,7 @@ export default function FilePane({ id }: { id: number }) {
               key={file.id + ":" + file.fmt}
               value={text}
               fmt={file.fmt}
-              readOnly={!canWrite}
+              readOnly={!canWrite || mdSyncing}
               onChange={onChange}
               onSave={() => void save()}
               highlight={extHighlight?.fileId === id ? extHighlight : null}
@@ -412,9 +456,13 @@ export default function FilePane({ id }: { id: number }) {
           )}
 
           {!bigMode && file.preview === "md" && mode === "preview" && (
-            <ReadonlyBox className="ext-preview">
-              <div className="ext-md" dangerouslySetInnerHTML={{ __html: html }} />
-            </ReadonlyBox>
+            <MarkdownPreviewEditor
+              html={html}
+              editable={canWrite && !mdSyncing}
+              resetKey={previewReset}
+              onChange={onChange}
+              onSave={() => void save()}
+            />
           )}
 
           {!bigMode && file.preview === "code" && mode === "preview" && (
@@ -598,10 +646,11 @@ export default function FilePane({ id }: { id: number }) {
                   aria-label="编码"
                   title="写回时使用的编码"
                   value={enc}
-                  disabled={!canWrite}
+                  disabled={!canWrite || mdSyncing}
                   onChange={(e) => {
                     setEnc(e.target.value);
                     setDirty(true);
+                    dirtyRef.current = true;
                     setNote(`将以 ${e.target.value.toUpperCase()} 写回`);
                   }}
                 >
@@ -618,10 +667,11 @@ export default function FilePane({ id }: { id: number }) {
                   aria-label="换行符"
                   title="写回时使用的换行符"
                   value={eol}
-                  disabled={!canWrite}
+                  disabled={!canWrite || mdSyncing}
                   onChange={(e) => {
                     setEol(e.target.value === "crlf" ? "crlf" : "lf");
                     setDirty(true);
+                    dirtyRef.current = true;
                     setNote(`将使用 ${e.target.value === "crlf" ? "CRLF" : "LF"} 写回`);
                   }}
                 >
@@ -634,7 +684,7 @@ export default function FilePane({ id }: { id: number }) {
             <span>{fmtBytes(file.bytes)}</span>
             {isText && status && <span className={dirty || conflict != null ? "ext-dirty" : ""}>{status}</span>}
             {!canWrite && !canEditBig && isText && <span className="ext-ro">只读</span>}
-            {file.preview === "md" && mode === "preview" && !bigMode && (
+            {file.preview === "md" && mode === "preview" && !bigMode && !canWrite && (
               <span className="ext-hint" title="链接不会在应用里跳转；按住 Ctrl 再点击，用系统浏览器打开">
                 Ctrl+点击链接用浏览器打开
               </span>

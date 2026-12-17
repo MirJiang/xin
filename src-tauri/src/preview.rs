@@ -80,7 +80,12 @@ pub fn md_to_html(md: &str) -> String {
     // 真正的 `<a>` 永远关不上，后面整段正文都会变成可点击的链接。
     let mut open_tags: Vec<OpenKind> = Vec::new();
     let parser = Parser::new_ext(md, opts).filter_map(|ev| match ev {
-        Event::Html(_) | Event::InlineHtml(_) => None,
+        Event::Html(_) => None,
+        // 表格单元格换行由预览编辑器生成；只放行这一个无属性、无事件能力的标签。
+        Event::InlineHtml(html) if matches!(html.as_ref(), "<br>" | "<br/" | "<br />") => {
+            Some(Event::InlineHtml(html))
+        }
+        Event::InlineHtml(_) => None,
         Event::Start(Tag::HtmlBlock) => {
             in_html_block += 1;
             None
@@ -433,6 +438,14 @@ mod tests {
         // 行内 HTML 也不能漏
         let inline = md_to_html("点这里 <img src=x onerror=alert(1)> 看");
         assert!(!inline.contains("onerror"), "{inline}");
+    }
+
+    #[test]
+    fn table_cell_br_survives_without_allowing_other_html() {
+        let html = md_to_html("| 名称 |\n| --- |\n| a<br>b |\n");
+        assert!(html.contains("a<br>b"), "{html}");
+        assert!(!md_to_html("a<br onclick=\"x\">b").contains("onclick"));
+        assert!(!md_to_html("a<img src=x>b").contains("<img"));
     }
 
     #[test]

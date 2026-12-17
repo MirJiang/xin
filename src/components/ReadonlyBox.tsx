@@ -30,7 +30,7 @@ function installCtrlHint() {
  *    会被当成「拖动选中文字」（也就是那个红色图标），选区没法从这里重新拉。
  *    按住 Shift 不清（保留扩展选区），双击/三击不清（保留选词/选行）。
  */
-export function guardReadonlyHtml(root: HTMLElement): () => void {
+export function guardReadonlyHtml(root: HTMLElement, options?: { preserveSelection?: boolean }): () => void {
   installCtrlHint();
 
   const onClick = (e: MouseEvent) => {
@@ -53,6 +53,7 @@ export function guardReadonlyHtml(root: HTMLElement): () => void {
   };
 
   const onMouseDown = (e: MouseEvent) => {
+    if (options?.preserveSelection) return;
     if (e.button !== 0 || e.shiftKey || e.detail > 1) return;
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) sel.removeAllRanges();

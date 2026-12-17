@@ -44,6 +44,9 @@ jobs:
       - name: Test block normalization
         run: pnpm test:blocks
 
+      - name: Test Markdown preview editing
+        run: pnpm test:markdown
+
       - name: Install Inno Setup
         shell: pwsh
         run: |

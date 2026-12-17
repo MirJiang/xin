@@ -1,13 +1,14 @@
 {
   "name": "xin",
   "private": true,
-  "version": "0.2.8",
+  "version": "0.2.9",
   "type": "module",
   "license": "MIT",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "test:blocks": "node --experimental-strip-types --test tests/blocks.test.ts",
+    "test:markdown": "node --experimental-strip-types --test tests/markdown-preview.test.ts",
     "preview": "vite preview",
     "sidecar": "node scripts/build-sidecar.cjs",
     "installer": "node scripts/build-installer.cjs",

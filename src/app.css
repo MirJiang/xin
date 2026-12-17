@@ -3539,6 +3539,90 @@ button.primary.small {
   max-width: 100%;
 }
 
+/* Markdown 预览内编辑：阅读排版不变，光标落在正文里即可改。 */
+.md-edit {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.md-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 14px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  scrollbar-width: thin;
+}
+.md-toolbar button {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 29px;
+  height: 29px;
+  border-radius: 7px;
+  color: var(--ink-soft);
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.md-toolbar button:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.md-toolbar button:focus-visible {
+  outline: 2px solid var(--ink-soft);
+  outline-offset: 1px;
+}
+.md-tool-glyph {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 16px;
+  font-weight: 700;
+}
+.md-tool-sep {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 18px;
+  margin: 0 5px;
+  background: var(--line);
+}
+.md-preview-scroll {
+  padding-top: 22px;
+}
+.ext-md[contenteditable="true"] {
+  min-height: 180px;
+  outline: none;
+  caret-color: var(--accent);
+}
+.ext-md[contenteditable="true"]:empty::before {
+  content: "从这里开始写…";
+  color: var(--ink-faint);
+  pointer-events: none;
+}
+.ext-md[contenteditable="true"]:focus-visible {
+  outline: none;
+}
+.ext-md[contenteditable="true"] ::selection,
+.ext-md[contenteditable="true"]::selection {
+  background: var(--accent-soft);
+}
+.ext-md[contenteditable="true"] input[type="checkbox"] {
+  margin: 0 6px 0 -1.2em;
+  vertical-align: middle;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.md-edit-hint {
+  flex: 0 0 auto;
+  padding: 5px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--ink-faint);
+  font-size: 11.5px;
+}
+
 /* 只读高亮视图（源码里的 token 已由 Rust 转义后包上 span） */
 .ext-code {
   margin: 0;
@@ -3647,6 +3731,181 @@ button.primary.small {
   background: var(--panel-2);
   color: var(--ink-faint);
   border-right-color: var(--line);
+}
+
+/* 文件内查找：和 Xin 的桌面工具栏一致，不用 CodeMirror 默认的灰底表单。
+   第一行查找与导航，第二行替换与匹配选项；窄窗口自动折行。 */
+.ext-cm .cm-panel.cm-search {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) repeat(7, auto);
+  align-items: center;
+  gap: 8px;
+  margin: 12px 14px 0;
+  padding: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--ink);
+  font-family: "Inter", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+}
+.ext-cm .cm-search input,
+.ext-cm .cm-search button,
+.ext-cm .cm-search label {
+  margin: 0;
+}
+.ext-cm .cm-search .cm-textfield {
+  height: 32px;
+  min-width: 0;
+  padding: 0 10px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--ink);
+  font-size: 12.5px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.ext-cm .cm-search .cm-textfield:focus {
+  border-color: var(--ink-soft);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+.ext-cm .cm-search .cm-textfield::placeholder {
+  color: var(--ink-faint);
+}
+.ext-cm .cm-search [name="search"] {
+  grid-column: 1 / span 4;
+  grid-row: 1;
+}
+.ext-cm .cm-search [name="replace"] {
+  grid-column: 1 / span 2;
+  grid-row: 2;
+}
+.ext-cm .cm-search .cm-button,
+.ext-cm .cm-search [name="close"] {
+  position: static;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink-soft);
+  font-size: 12px;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.ext-cm .cm-search .cm-button:hover,
+.ext-cm .cm-search [name="close"]:hover {
+  background: var(--hover);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+.ext-cm .cm-search [name="prev"] { grid-column: 5; grid-row: 1; }
+.ext-cm .cm-search [name="next"] { grid-column: 6; grid-row: 1; }
+.ext-cm .cm-search [name="select"] { grid-column: 7; grid-row: 1; }
+.ext-cm .cm-search [name="replace"] + .cm-button { grid-column: 3; grid-row: 2; }
+.ext-cm .cm-search [name="replaceAll"] { grid-column: 4; grid-row: 2; }
+.ext-cm .cm-search [name="close"] {
+  grid-column: 8;
+  grid-row: 1;
+  width: 32px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: 18px;
+}
+.ext-cm .cm-search br {
+  display: none;
+}
+/* 匹配选项做成紧凑开关；完整中文名称保留给读屏与 title。 */
+.ext-cm .cm-panel.cm-search label:has(input) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  min-width: 32px;
+  justify-self: center;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--ink-faint);
+  font-size: 0;
+  cursor: pointer;
+  user-select: none;
+}
+.ext-cm .cm-panel.cm-search label:has(input):hover {
+  background: var(--hover);
+  color: var(--ink-soft);
+}
+.ext-cm .cm-panel.cm-search label:has(input):has(input:checked) {
+  background: var(--accent-soft);
+  border-color: var(--line);
+  color: var(--accent);
+}
+.ext-cm .cm-panel.cm-search label:has(input)::after {
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+.ext-cm .cm-search label:has([name="case"]) { grid-column: 5; grid-row: 2; }
+.ext-cm .cm-search label:has([name="re"]) { grid-column: 6; grid-row: 2; }
+.ext-cm .cm-search label:has([name="word"]) { grid-column: 7; grid-row: 2; }
+.ext-cm .cm-search label:has([name="case"])::after { content: "Aa"; }
+.ext-cm .cm-search label:has([name="re"])::after { content: ".*"; }
+.ext-cm .cm-search label:has([name="word"])::after { content: "ab"; }
+.ext-cm .cm-panel.cm-search label:has(input) input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.ext-cm .cm-panel.cm-search label:has(input):focus-within {
+  outline: 2px solid var(--ink-soft);
+  outline-offset: 2px;
+}
+.ext-cm .cm-searchMatch {
+  background: var(--hl);
+  outline: 1px solid color-mix(in srgb, var(--star) 45%, transparent);
+}
+.ext-cm .cm-searchMatch-selected {
+  background: color-mix(in srgb, var(--star) 32%, var(--panel));
+}
+@media (max-width: 900px) {
+  .ext-cm .cm-panel.cm-search {
+    grid-template-columns: minmax(160px, 1fr) repeat(7, auto);
+    gap: 6px;
+    margin: 10px 10px 0;
+    padding: 8px;
+  }
+  .ext-cm .cm-search .cm-button,
+  .ext-cm .cm-search [name="close"] {
+    padding: 0 8px;
+  }
+  .ext-cm .cm-search [name="select"] {
+    font-size: 0;
+    width: 32px;
+    padding: 0;
+  }
+  .ext-cm .cm-search [name="select"]::after {
+    content: "全";
+    font-size: 15px;
+  }
+}
+@media (max-width: 800px) {
+  .ext-cm .cm-panel.cm-search {
+    grid-template-columns: minmax(80px, 1fr) repeat(6, auto);
+  }
+  .ext-cm .cm-search [name="search"] { grid-column: 1 / span 3; }
+  .ext-cm .cm-search [name="prev"] { grid-column: 4; }
+  .ext-cm .cm-search [name="next"] { grid-column: 5; }
+  .ext-cm .cm-search [name="select"] { display: none; }
+  .ext-cm .cm-search [name="close"] { grid-column: 7; }
+  .ext-cm .cm-search label:has([name="case"]) { grid-column: 4; }
+  .ext-cm .cm-search label:has([name="re"]) { grid-column: 5; }
+  .ext-cm .cm-search label:has([name="word"]) { grid-column: 6; }
 }
 
 /* 大文件只读查看器：只渲染视口里的行，滚动到哪取到哪 */

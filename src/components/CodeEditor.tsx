@@ -54,12 +54,29 @@ export default function CodeEditor({
   useEffect(() => {
     if (!host.current) return;
     const lang = langFor(fmt);
+    // CodeMirror 默认面板是英文；界面文案统一交给应用的中文术语。
+    const phrases = {
+      Find: "查找",
+      Replace: "替换为",
+      next: "下一处",
+      previous: "上一处",
+      all: "全部选中",
+      "match case": "区分大小写",
+      regexp: "正则表达式",
+      "by word": "全字匹配",
+      replace: "替换",
+      "replace all": "全部替换",
+      close: "关闭查找",
+      go: "跳转",
+      "Go to line": "跳到行",
+    };
     const v = new EditorView({
       parent: host.current,
       doc: value,
       extensions: [
         basicSetup,
         search({ top: true }),
+        EditorState.phrases.of(phrases),
         keymap.of(searchKeymap),
         EditorView.lineWrapping,
         ro.current.of([
@@ -87,14 +104,28 @@ export default function CodeEditor({
     });
     view.current = v;
 
+    // 选项只显示 Aa / .* / ab，悬停时补完整中文说明。
+    const labelOptions = () => {
+      for (const label of host.current?.querySelectorAll<HTMLLabelElement>(".cm-search label") ?? []) {
+        const input = label.querySelector("input");
+        if (input?.name === "case") label.title = "区分大小写";
+        if (input?.name === "re") label.title = "正则表达式";
+        if (input?.name === "word") label.title = "全字匹配";
+      }
+    };
+    labelOptions();
+
     // 主题切换是改 <html data-theme>，这里跟着重配
     const mo = new MutationObserver(() => {
       v.dispatch({ effects: themed.current.reconfigure(currentDark() ? oneDark : []) });
     });
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    const panelMo = new MutationObserver(labelOptions);
+    panelMo.observe(host.current, { childList: true, subtree: true });
 
     return () => {
       mo.disconnect();
+      panelMo.disconnect();
       v.destroy();
       view.current = null;
     };
