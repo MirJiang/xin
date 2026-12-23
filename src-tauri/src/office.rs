@@ -1,540 +1,255 @@
-//! Office 文件的**只读近似预览**：docx 段落/表格、xlsx 单元格、pptx 文本。
+//! Office 富内容只读预览。ZIP/XML 在本地解析，不访问文档里的外部地址。
 //!
-//! 设计取舍
-//! - 不引 XML 解析依赖：docx/xlsx/pptx 都是 ZIP + 一堆 XML，这里只用已经在依赖树里的
-//!   `zip`（deflate）解包，然后对手写扫描取文本。扫描器不展开实体、不解析外部引用，
-//!   因此没有 XXE 之类的攻击面；没认出来的内容最多是"少显示一段"。
-//! - 只做"读得懂"，不做版式：字体、颜色、图片、合并单元格一概忽略，UI 上明确写"近似预览"。
-//! - 旧版二进制格式（.doc/.xls/.ppt）是 OLE 复合文档，解析成本高、收益低 → 直接提示用系统程序打开。
-//! - 所有输出都有上限（段落数、表格行列数、文本长度），避免超大文档拖死界面。
+//! Word 保留段落、常用文字格式、列表、书签、链接、图片、表格及合并单元格；
+//! Excel 保留多工作表、格式、公式结果、链接、图片及合并单元格；PowerPoint
+//! 保留每页文字/形状的大致位置、图片、表格及链接。分页、字体度量与 Office
+//! 专属对象不做像素级还原，无法显示的对象会明确提示。
 
+mod docx;
+mod pptx;
+mod xlsx;
+mod xml;
+
+use base64::Engine;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::io::{Cursor, Read};
+use zip::ZipArchive;
 
-/// 单个文档最多解析多少块（段落 + 表格）
-const MAX_BLOCKS: usize = 5000;
-/// 表格最多多少行 / 列
-const MAX_ROWS: usize = 500;
-const MAX_COLS: usize = 60;
-/// 单个 XML 解压后最大字节数
 const MAX_XML_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_TOTAL_IMAGE_BYTES: usize = 24 * 1024 * 1024;
+const MAX_HTML_CHARS: usize = 12 * 1024 * 1024;
 
-#[derive(Serialize, Debug, PartialEq)]
-#[serde(tag = "type", rename_all = "lowercase")]
-pub enum DocBlock {
-    Heading { level: u8, text: String },
-    Paragraph { text: String },
-    Table { rows: Vec<Vec<String>> },
-}
-
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Serialize, Debug, Default, PartialEq)]
 pub struct Sheet {
     pub name: String,
-    pub rows: Vec<Vec<String>>,
+    pub html: String,
 }
 
 #[derive(Serialize, Debug, Default, PartialEq)]
 pub struct OfficePreview {
     /// docx | xlsx | pptx
     pub kind: String,
-    /// docx 的正文块
-    pub blocks: Vec<DocBlock>,
-    /// xlsx 的工作表
+    /// docx 正文；pptx 不用此字段
+    pub html: String,
+    /// xlsx / pptx 每张表或每页的独立 HTML
     pub sheets: Vec<Sheet>,
-    /// pptx 的每页文本
-    pub slides: Vec<Vec<String>>,
-    /// 是否有内容因为上限被截断
+    /// 是否因安全上限截断
+    pub truncated: bool,
+    /// 需要用户知道的边界（图表、嵌入对象等）
+    pub warnings: Vec<String>,
+}
+
+pub(crate) struct Package {
+    archive: ZipArchive<Cursor<Vec<u8>>>,
+    names: HashSet<String>,
+    image_bytes: usize,
+    pub warnings: Vec<String>,
     pub truncated: bool,
 }
 
-// ------------------------------------------------------------ 工具 ——
-
-fn unescape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find('&') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let end = match rest.find(';') {
-            Some(e) if e <= 12 => e,
-            _ => {
-                out.push('&');
-                rest = &rest[1..];
-                continue;
-            }
-        };
-        let ent = &rest[1..end];
-        let ch = match ent {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            "nbsp" => Some(' '),
-            _ if ent.starts_with("#x") || ent.starts_with("#X") => {
-                u32::from_str_radix(&ent[2..], 16).ok().and_then(char::from_u32)
-            }
-            _ if ent.starts_with('#') => ent[1..].parse::<u32>().ok().and_then(char::from_u32),
-            _ => None,
-        };
-        match ch {
-            Some(c) => {
-                out.push(c);
-                rest = &rest[end + 1..];
-            }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
-        }
+impl Package {
+    pub fn open(bytes: &[u8]) -> Option<Self> {
+        let archive = ZipArchive::new(Cursor::new(bytes.to_vec())).ok()?;
+        let names = archive.file_names().map(|s| s.to_string()).collect();
+        Some(Self {
+            archive,
+            names,
+            image_bytes: 0,
+            warnings: Vec::new(),
+            truncated: false,
+        })
     }
-    out.push_str(rest);
-    out
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &String> {
+        self.names.iter()
+    }
+
+    pub fn text(&mut self, name: &str) -> Option<String> {
+        let mut f = self.archive.by_name(name).ok()?;
+        if f.size() > MAX_XML_BYTES {
+            self.truncated = true;
+            self.warnings.push(format!("{name} 超过预览大小上限"));
+            return None;
+        }
+        let mut out = String::new();
+        f.read_to_string(&mut out).ok()?;
+        Some(out)
+    }
+
+    pub fn xml(&mut self, name: &str) -> Option<xml::Node> {
+        xml::parse(&self.text(name)?)
+    }
+
+    /// 文档内嵌图片转 data URI；只接受浏览器可安全显示的位图，不执行 SVG 脚本。
+    pub fn image(&mut self, name: &str) -> Option<String> {
+        let mut f = self.archive.by_name(name).ok()?;
+        let size = f.size() as usize;
+        if size == 0
+            || size > MAX_IMAGE_BYTES
+            || self.image_bytes.saturating_add(size) > MAX_TOTAL_IMAGE_BYTES
+        {
+            self.truncated = true;
+            self.warnings
+                .push("部分图片超过预览大小上限，未显示".into());
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(size);
+        f.read_to_end(&mut bytes).ok()?;
+        let mime = match name.rsplit('.').next()?.to_ascii_lowercase().as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "bmp" => "image/bmp",
+            _ => {
+                self.warnings
+                    .push("部分 SVG/特殊格式图片未显示，请用系统程序查看".into());
+                return None;
+            }
+        };
+        self.image_bytes += size;
+        Some(format!(
+            "data:{mime};base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        ))
+    }
 }
 
-/// 读 ZIP 里的一个文件（大小有上限）。名字不存在 → None。
-fn zip_entry(bytes: &[u8], name: &str) -> Option<String> {
-    let mut ar = zip::ZipArchive::new(Cursor::new(bytes.to_vec())).ok()?;
-    let mut f = ar.by_name(name).ok()?;
-    if f.size() > MAX_XML_BYTES {
+pub(crate) fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// 只允许安全链接协议；文档里的 javascript:/file:/vbscript: 一律不生成可点击链接。
+pub(crate) fn safe_href(raw: &str) -> Option<String> {
+    let value = raw.trim();
+    if value.is_empty() || value.chars().any(char::is_control) {
         return None;
     }
-    let mut s = String::new();
-    f.read_to_string(&mut s).ok()?;
-    Some(s)
-}
-
-fn zip_names(bytes: &[u8]) -> Vec<String> {
-    match zip::ZipArchive::new(Cursor::new(bytes.to_vec())) {
-        Ok(ar) => ar.file_names().map(|s| s.to_string()).collect(),
-        Err(_) => Vec::new(),
+    let scheme = value.split_once(':').map(|(s, _)| s.to_ascii_lowercase());
+    match scheme {
+        Some(s) if matches!(s.as_str(), "http" | "https" | "mailto") => Some(escape(value)),
+        Some(s) if s.starts_with('#') => None,
+        None if value.starts_with('#') || value.starts_with('/') || value.starts_with('.') => {
+            Some(escape(value))
+        }
+        None => Some(escape(value)),
+        _ => None,
     }
 }
 
-/// 取出 `<tag ...>text</tag>` 里所有 text（含属性形式 `<tag attr="x">`）。
-fn runs(xml: &str, tag: &str) -> Vec<String> {
-    let open = format!("<{tag}");
-    let close = format!("</{tag}>");
+pub(crate) fn attr<'a>(node: &'a xml::Node, key: &str) -> Option<&'a str> {
+    node.attrs
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+}
+
+pub(crate) fn descendants<'a>(node: &'a xml::Node, name: &'a str) -> Vec<&'a xml::Node> {
     let mut out = Vec::new();
-    let mut pos = 0usize;
-    while let Some(i) = xml[pos..].find(&open) {
-        let start = pos + i;
-        // 跳过起始标签本身
-        let after = match xml[start..].find('>') {
-            Some(j) => start + j + 1,
-            None => break,
-        };
-        // 自闭合标签没有内容
-        if xml[start..after].ends_with("/>") {
-            pos = after;
-            continue;
+    let mut stack = vec![node];
+    while let Some(n) = stack.pop() {
+        if n.name == *name {
+            out.push(n);
         }
-        let end = match xml[after..].find(&close) {
-            Some(j) => after + j,
-            None => break,
-        };
-        out.push(unescape(&xml[after..end]));
-        pos = end + close.len();
+        stack.extend(n.children.iter().filter_map(|c| match c {
+            xml::Content::Element(e) => Some(e),
+            _ => None,
+        }));
     }
     out
 }
 
-/// 按 `<tag` 起始切块，返回每个块（含嵌套）的内部内容。
-fn blocks<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
-    let open = format!("<{tag}");
-    let close = format!("</{tag}>");
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    while let Some(i) = xml[pos..].find(&open) {
-        let start = pos + i;
-        let after = match xml[start..].find('>') {
-            Some(j) => start + j + 1,
-            None => break,
-        };
-        if xml[start..after].ends_with("/>") {
-            pos = after;
-            continue;
+pub(crate) fn text(node: &xml::Node) -> String {
+    let mut out = String::new();
+    fn walk(node: &xml::Node, out: &mut String) {
+        for c in &node.children {
+            match c {
+                xml::Content::Text(t) => out.push_str(t),
+                xml::Content::Element(e) => walk(e, out),
+            }
         }
-        let end = match xml[after..].find(&close) {
-            Some(j) => after + j,
-            None => break,
-        };
-        out.push(&xml[after..end]);
-        pos = end + close.len();
     }
+    walk(node, &mut out);
     out
 }
 
-// ------------------------------------------------------------ docx ——
-
-/// 段落里除了 `<w:t>` 还要认识制表符和换行。
-fn docx_paragraph_text(p: &str) -> String {
-    let mut text = String::new();
-    let mut rest = p;
-    loop {
-        // 注意 `<w:tab` / `<w:tbl` 都以 `<w:t` 开头，必须按标签名精确匹配
-        let cand = [("<w:t", 't'), ("<w:tab", 'T'), ("<w:br", 'b')]
-            .iter()
-            .filter_map(|(pat, k)| rest.find(pat).map(|i| (i, *k)))
-            .filter(|(i, k)| {
-                *k != 't'
-                    || matches!(
-                        rest[*i + 4..].chars().next(),
-                        Some('>') | Some(' ') | Some('/')
-                    )
-            })
-            .min_by_key(|(i, _)| *i);
-        let Some((i, kind)) = cand else { break };
-        let tag_end = match rest[i..].find('>') {
-            Some(j) => i + j + 1,
-            None => break,
-        };
-        if kind == 't' {
-            if rest[i..tag_end].ends_with("/>") {
-                rest = &rest[tag_end..];
-                continue;
-            }
-            let end = match rest[tag_end..].find("</w:t>") {
-                Some(j) => tag_end + j,
-                None => break,
-            };
-            text.push_str(&unescape(&rest[tag_end..end]));
-            rest = &rest[end + "</w:t>".len()..];
-        } else {
-            text.push(if kind == 'T' { '\t' } else { '\n' });
-            rest = &rest[tag_end..];
-        }
-    }
-    text.trim_end().to_string()
-}
-
-/// 从 `<w:pPr><w:pStyle w:val="Heading2"/></w:pPr>` 里认出标题级别
-fn docx_heading_level(p: &str) -> Option<u8> {
-    let i = p.find("w:pStyle")?;
-    let seg = &p[i..p.len().min(i + 120)];
-    let v = seg.find("w:val=\"")?;
-    let val = &seg[v + 7..];
-    let end = val.find('"')?;
-    let name = &val[..end];
-    // 内置样式 Heading1..Heading9；中文版 Word 也可能写 "1" 之类，认不出来就当正文
-    let digits: String = name.chars().filter(|c| c.is_ascii_digit()).collect();
-    if name.to_ascii_lowercase().contains("heading") || name.contains("标题") {
-        digits.parse::<u8>().ok().filter(|l| (1..=6).contains(l))
-    } else {
-        None
-    }
-}
-
-fn docx_table_rows(tbl: &str) -> Vec<Vec<String>> {
-    let mut rows = Vec::new();
-    for tr in blocks(tbl, "w:tr") {
-        let mut row = Vec::new();
-        for tc in blocks(tr, "w:tc") {
-            let mut cell = String::new();
-            for p in blocks(tc, "w:p") {
-                let t = docx_paragraph_text(p);
-                if !t.is_empty() {
-                    if !cell.is_empty() {
-                        cell.push('\n');
-                    }
-                    cell.push_str(&t);
-                }
-            }
-            row.push(cell);
-            if row.len() >= MAX_COLS {
-                break;
-            }
-        }
-        if !row.iter().all(|c| c.is_empty()) {
-            rows.push(row);
-        }
-        if rows.len() >= MAX_ROWS {
-            break;
-        }
-    }
-    rows
-}
-
-fn parse_docx(bytes: &[u8]) -> Option<OfficePreview> {
-    let xml = zip_entry(bytes, "word/document.xml")?;
-    let mut out = OfficePreview {
-        kind: "docx".into(),
-        ..Default::default()
+/// Word 关系 ID → 目标。只解析包内关系，不发起网络请求。
+pub(crate) fn relationships(
+    pkg: &mut Package,
+    path: &str,
+) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    let Some(root) = pkg.xml(path) else {
+        return out;
     };
-    // 顶层顺序：段落与表格交错，这里按出现位置分别抽取后合并排序
-    let mut items: Vec<(usize, DocBlock)> = Vec::new();
-    for (start, body) in blocks_with_pos(&xml, "w:tbl") {
-        let rows = docx_table_rows(body);
-        if !rows.is_empty() {
-            items.push((start, DocBlock::Table { rows }));
+    for rel in descendants(&root, "Relationship") {
+        if let (Some(id), Some(target)) = (attr(rel, "Id"), attr(rel, "Target")) {
+            if attr(rel, "TargetMode") != Some("External") {
+                out.insert(id.to_string(), target.to_string());
+            }
         }
-    }
-    for (start, body) in blocks_with_pos(&xml, "w:p") {
-        // 表格里的段落已经在表格里处理过，跳过
-        if items
-            .iter()
-            .any(|(ts, b)| matches!(b, DocBlock::Table { .. }) && start > *ts && is_inside(&xml, start, *ts))
-        {
-            continue;
-        }
-        let text = docx_paragraph_text(body);
-        if text.is_empty() {
-            continue;
-        }
-        match docx_heading_level(body) {
-            Some(level) => items.push((start, DocBlock::Heading { level, text })),
-            None => items.push((start, DocBlock::Paragraph { text })),
-        }
-    }
-    items.sort_by_key(|(i, _)| *i);
-    for (_, b) in items {
-        if out.blocks.len() >= MAX_BLOCKS {
-            out.truncated = true;
-            break;
-        }
-        out.blocks.push(b);
-    }
-    Some(out)
-}
-
-/// 粗略判断一个位置是否落在某个块起点之后（用于过滤表格内段落）
-fn is_inside(xml: &str, pos: usize, block_start: usize) -> bool {
-    // 表格块从 block_start 开始；到它对应的 </w:tbl> 结束
-    if pos <= block_start {
-        return false;
-    }
-    let tail = &xml[block_start..];
-    match tail.find("</w:tbl>") {
-        Some(end) => pos <= block_start + end,
-        None => false,
-    }
-}
-
-/// 带起始偏移的 blocks()，用于保持段落与表格的先后顺序
-fn blocks_with_pos<'a>(xml: &'a str, tag: &str) -> Vec<(usize, &'a str)> {
-    let open = format!("<{tag}");
-    let close = format!("</{tag}>");
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    while let Some(i) = xml[pos..].find(&open) {
-        let start = pos + i;
-        let after = match xml[start..].find('>') {
-            Some(j) => start + j + 1,
-            None => break,
-        };
-        if xml[start..after].ends_with("/>") {
-            pos = after;
-            continue;
-        }
-        let end = match xml[after..].find(&close) {
-            Some(j) => after + j,
-            None => break,
-        };
-        out.push((start, &xml[after..end]));
-        pos = end + close.len();
     }
     out
 }
 
-// ------------------------------------------------------------ xlsx ——
-
-/// `A1` / `AB12` → 列号（0 基）
-fn col_index(cell_ref: &str) -> Option<usize> {
-    let mut n = 0usize;
-    let mut any = false;
-    for c in cell_ref.chars() {
-        if c.is_ascii_alphabetic() {
-            n = n * 26 + (c.to_ascii_uppercase() as usize - 'A' as usize + 1);
-            any = true;
-        } else {
-            break;
+/// 关系目标按 OPC 规则相对关系文件所在目录解析。
+pub(crate) fn resolve_part(base: &str, target: &str) -> String {
+    if target.starts_with('/') {
+        return target.trim_start_matches('/').to_string();
+    }
+    let dir = base.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    let mut parts: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
+    for seg in target.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
         }
     }
-    if any && n > 0 {
-        Some(n - 1)
-    } else {
-        None
-    }
+    parts.join("/")
 }
 
-/// 单元格引用 `A1` 里的行号（0 基）。目前只有测试用得到，保留作对称的解析工具。
-#[allow(dead_code)]
-fn row_index(cell_ref: &str) -> Option<usize> {
-    let digits: String = cell_ref.chars().filter(|c| c.is_ascii_digit()).collect();
-    digits.parse::<usize>().ok().map(|n| n.saturating_sub(1))
-}
-
-fn parse_xlsx(bytes: &[u8]) -> Option<OfficePreview> {
-    let names = zip_names(bytes);
-    let shared: Vec<String> = zip_entry(bytes, "xl/sharedStrings.xml")
-        .map(|xml| {
-            blocks(&xml, "si")
-                .into_iter()
-                .map(|si| runs(si, "t").join(""))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    // 工作表名（按 workbook.xml 里的顺序）
-    let sheet_names: Vec<String> = zip_entry(bytes, "xl/workbook.xml")
-        .map(|xml| {
-            let mut out = Vec::new();
-            let mut pos = 0usize;
-            while let Some(i) = xml[pos..].find("<sheet ") {
-                let start = pos + i;
-                let end = match xml[start..].find('>') {
-                    Some(j) => start + j,
-                    None => break,
-                };
-                let tag = &xml[start..end];
-                if let Some(v) = attr(tag, "name") {
-                    out.push(v);
-                }
-                pos = end;
-            }
-            out
-        })
-        .unwrap_or_default();
-
-    let mut sheets = Vec::new();
-    let mut truncated = false;
-    for idx in 1..=64 {
-        let path = format!("xl/worksheets/sheet{idx}.xml");
-        if !names.iter().any(|n| n == &path) {
-            continue;
-        }
-        let Some(xml) = zip_entry(bytes, &path) else { continue };
-        let mut rows: Vec<Vec<String>> = Vec::new();
-        for (_, row_body) in blocks_with_pos(&xml, "row") {
-            let mut cells: Vec<(usize, String)> = Vec::new();
-            let mut pos = 0usize;
-            while let Some(i) = row_body[pos..].find("<c ") {
-                let start = pos + i;
-                let tag_end = match row_body[start..].find('>') {
-                    Some(j) => start + j,
-                    None => break,
-                };
-                let tag = &row_body[start..tag_end];
-                let self_closing = row_body[start..=tag_end].ends_with("/>");
-                let (body, next) = if self_closing {
-                    ("", tag_end + 1)
-                } else {
-                    match row_body[tag_end..].find("</c>") {
-                        Some(j) => (&row_body[tag_end + 1..tag_end + j], tag_end + j + 4),
-                        None => break,
-                    }
-                };
-                let ty = attr(tag, "t").unwrap_or_default();
-                let value = match ty.as_str() {
-                    "s" => {
-                        let v = runs(body, "v").join("");
-                        v.parse::<usize>()
-                            .ok()
-                            .and_then(|i| shared.get(i).cloned())
-                            .unwrap_or_default()
-                    }
-                    "inlineStr" => runs(body, "t").join(""),
-                    _ => runs(body, "v").join(""),
-                };
-                let reference = attr(tag, "r").unwrap_or_default();
-                let col = col_index(&reference).unwrap_or(cells.len());
-                cells.push((col, value));
-                pos = next;
-            }
-            if cells.is_empty() {
-                continue;
-            }
-            let width = cells.iter().map(|(i, _)| *i + 1).max().unwrap_or(0).min(MAX_COLS);
-            let mut row = vec![String::new(); width];
-            for (i, v) in cells {
-                if i < width {
-                    row[i] = v;
-                }
-            }
-            if row.iter().all(|c| c.is_empty()) {
-                continue;
-            }
-            rows.push(row);
-            if rows.len() >= MAX_ROWS {
-                truncated = true;
-                break;
-            }
-        }
-        let name = sheet_names
-            .get(sheets.len())
-            .cloned()
-            .unwrap_or_else(|| format!("Sheet{idx}"));
-        sheets.push(Sheet { name, rows });
-        if sheets.len() >= 20 {
-            truncated = true;
-            break;
-        }
-    }
-    Some(OfficePreview {
-        kind: "xlsx".into(),
-        sheets,
-        truncated,
-        ..Default::default()
-    })
-}
-
-fn attr(tag: &str, key: &str) -> Option<String> {
-    let pat = format!("{key}=\"");
-    let i = tag.find(&pat)?;
-    let rest = &tag[i + pat.len()..];
-    let end = rest.find('"')?;
-    Some(unescape(&rest[..end]))
-}
-
-// ------------------------------------------------------------ pptx ——
-
-fn parse_pptx(bytes: &[u8]) -> Option<OfficePreview> {
-    let names = zip_names(bytes);
-    let mut slides = Vec::new();
-    let mut truncated = false;
-    for idx in 1..=200 {
-        let path = format!("ppt/slides/slide{idx}.xml");
-        if !names.iter().any(|n| n == &path) {
-            continue;
-        }
-        let Some(xml) = zip_entry(bytes, &path) else { continue };
-        let mut lines: Vec<String> = Vec::new();
-        for p in blocks(&xml, "a:p") {
-            let t = runs(p, "a:t").join("");
-            let t = t.trim();
-            if !t.is_empty() {
-                lines.push(t.to_string());
-            }
-        }
-        slides.push(lines);
-        if slides.len() >= 60 {
-            truncated = true;
-            break;
-        }
-    }
-    Some(OfficePreview {
-        kind: "pptx".into(),
-        slides,
-        truncated,
-        ..Default::default()
-    })
-}
-
-// ------------------------------------------------------------ 入口 ——
-
-/// 解析一个 Office 文件。`fmt` 是扩展名（docx / xlsx / pptx）。
-/// 旧版 .doc/.xls/.ppt 返回 `Err("EXT_UNSUPPORTED:...")`，由命令层翻译成提示。
+/// 解析入口。旧版 OLE 格式明确提示用系统程序打开。
 pub fn parse(fmt: &str, bytes: &[u8]) -> Result<OfficePreview, String> {
-    let p = match fmt {
-        "docx" => parse_docx(bytes),
-        "xlsx" => parse_xlsx(bytes),
-        "pptx" => parse_pptx(bytes),
-        "doc" | "xls" | "ppt" => {
-            return Err(format!("EXT_UNSUPPORTED:{fmt}"));
-        }
-        other => return Err(format!("EXT_UNSUPPORTED:{other}")),
-    };
-    p.ok_or_else(|| "EXT_BAD_FILE:解不开这个文件（不是有效的 Office 文档？）".to_string())
+    if matches!(fmt, "doc" | "xls" | "ppt") {
+        return Err(format!("EXT_UNSUPPORTED:{fmt}"));
+    }
+    if !matches!(fmt, "docx" | "xlsx" | "pptx") {
+        return Err(format!("EXT_UNSUPPORTED:{fmt}"));
+    }
+    let mut pkg = Package::open(bytes)
+        .ok_or_else(|| "EXT_BAD_FILE:解不开这个文件（不是有效的 Office 文档？）".to_string())?;
+    let mut out = match fmt {
+        "docx" => docx::parse(&mut pkg),
+        "xlsx" => xlsx::parse(&mut pkg),
+        "pptx" => pptx::parse(&mut pkg),
+        _ => unreachable!(),
+    }
+    .ok_or_else(|| "EXT_BAD_FILE:文档结构不完整或已损坏".to_string())?;
+    out.truncated |= pkg.truncated;
+    out.warnings.extend(pkg.warnings);
+    if out.html.chars().count() > MAX_HTML_CHARS
+        || out
+            .sheets
+            .iter()
+            .any(|s| s.html.chars().count() > MAX_HTML_CHARS)
+    {
+        out.truncated = true;
+        out.warnings.push("预览内容超过安全上限，已截断".into());
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -542,120 +257,120 @@ mod tests {
     use super::*;
     use std::io::Write;
     use zip::write::SimpleFileOptions;
+    use zip::write::ZipWriter;
 
-    fn make_zip(entries: &[(&str, &str)]) -> Vec<u8> {
+    fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut buf = Cursor::new(Vec::new());
         {
-            let mut zw = zip::ZipWriter::new(&mut buf);
+            let mut zw = ZipWriter::new(&mut buf);
             for (name, content) in entries {
                 zw.start_file(*name, SimpleFileOptions::default()).unwrap();
-                zw.write_all(content.as_bytes()).unwrap();
+                zw.write_all(content).unwrap();
             }
             zw.finish().unwrap();
         }
         buf.into_inner()
     }
 
-    const DOC: &str = r#"<?xml version="1.0"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
-<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>标题一</w:t></w:r></w:p>
-<w:p><w:r><w:t xml:space="preserve">第一段 </w:t></w:r><w:r><w:t>继续 &amp; 转义</w:t></w:r></w:p>
-<w:tbl><w:tr><w:tc><w:p><w:r><w:t>姓名</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>部门</w:t></w:r></w:p></w:tc></w:tr>
-<w:tr><w:tc><w:p><w:r><w:t>张琦</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>设计</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
-<w:p><w:r><w:t>最后一段</w:t></w:r><w:r><w:tab/><w:t>制表后</w:t></w:r></w:p>
-</w:body></w:document>"#;
-
-    const WORKBOOK: &str = r#"<workbook><sheets><sheet name="销售" sheetId="1" r:id="rId1"/><sheet name="汇总" sheetId="2" r:id="rId2"/></sheets></workbook>"#;
-    const SHARED: &str = r#"<sst><si><t>姓名</t></si><si><t>张琦</t></si><si><t>备注</t></si></sst>"#;
-    const SHEET1: &str = r#"<worksheet><sheetData>
-<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>2</v></c></row>
-<row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2"><v>42.5</v></c></row>
-</sheetData></worksheet>"#;
-    const SHEET2: &str = r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>合计</t></is></c></row></sheetData></worksheet>"#;
-
-    const SLIDES1: &str = r#"<p:sld><p:cSld><p:spTree><p:sp><p:txBody>
-<a:p><a:r><a:t>第一页标题</a:t></a:r></a:p><a:p><a:r><a:t>要点一</a:t></a:r></a:p>
-</p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#;
-
     #[test]
-    fn docx_blocks_keep_order_and_tables() {
-        let zip = make_zip(&[("word/document.xml", DOC)]);
+    fn docx_rich_content_links_images_and_merged_cells() {
+        let zip = make_zip(&[
+            ("word/document.xml", r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>标题</w:t></w:r><w:hyperlink r:id="rId1"><w:r><w:t>官网</w:t></w:r></w:hyperlink></w:p>
+            <w:p><w:r><w:t>粗体</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>加粗</w:t></w:r><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><a:blip xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" r:embed="rId2"/></wp:inline></w:drawing></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>合并表头</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+            </w:body></w:document>"#.as_bytes()),
+            ("word/_rels/document.xml.rels", r#"<Relationships><Relationship Id="rId1" Type="hyperlink" Target="https://example.com" TargetMode="External"/><Relationship Id="rId2" Type="image" Target="media/a.png"/></Relationships>"#.as_bytes()),
+            ("word/media/a.png", b"\x89PNG\r\n\x1a\nfake"),
+        ]);
         let p = parse("docx", &zip).unwrap();
-        assert_eq!(p.kind, "docx");
-        assert_eq!(
-            p.blocks[0],
-            DocBlock::Heading { level: 1, text: "标题一".into() }
+        assert!(p.html.contains("<h1"));
+        assert!(
+            p.html.contains("href=\"https://example.com\""),
+            "{}",
+            p.html
         );
-        assert_eq!(p.blocks[1], DocBlock::Paragraph { text: "第一段 继续 & 转义".into() });
-        match &p.blocks[2] {
-            DocBlock::Table { rows } => {
-                assert_eq!(rows.len(), 2);
-                assert_eq!(rows[0], vec!["姓名".to_string(), "部门".to_string()]);
-                assert_eq!(rows[1], vec!["张琦".to_string(), "设计".to_string()]);
-            }
-            other => panic!("应该是表格：{other:?}"),
-        }
-        // 表格后的段落要保留，制表符变成 \t
-        match &p.blocks[3] {
-            DocBlock::Paragraph { text } => assert_eq!(text, "最后一段\t制表后"),
-            other => panic!("{other:?}"),
-        }
-        assert!(!p.truncated);
+        assert!(p.html.contains("data:image/png;base64,"));
+        assert!(p.html.contains("colspan=\"2\""));
+        assert!(p.html.contains("office-bold"));
     }
 
     #[test]
-    fn xlsx_sheets_shared_strings_and_numbers() {
+    fn xlsx_rich_content_merges_hyperlinks_and_images() {
         let zip = make_zip(&[
-            ("xl/workbook.xml", WORKBOOK),
-            ("xl/sharedStrings.xml", SHARED),
-            ("xl/worksheets/sheet1.xml", SHEET1),
-            ("xl/worksheets/sheet2.xml", SHEET2),
+            ("xl/workbook.xml", r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="销售" sheetId="1" r:id="rId1"/></sheets></workbook>"#.as_bytes()),
+            ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#.as_bytes()),
+            ("xl/worksheets/sheet1.xml", r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>合并</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>42</t></is></c></row></sheetData><mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells><hyperlinks><hyperlink ref="A2" r:id="rId2"/></hyperlinks></worksheet>"#.as_bytes()),
+            ("xl/worksheets/_rels/sheet1.xml.rels", r#"<Relationships><Relationship Id="rId2" Type="hyperlink" Target="https://example.com" TargetMode="External"/></Relationships>"#.as_bytes()),
         ]);
         let p = parse("xlsx", &zip).unwrap();
-        assert_eq!(p.sheets.len(), 2);
-        assert_eq!(p.sheets[0].name, "销售");
-        assert_eq!(p.sheets[0].rows[0], vec!["姓名".to_string(), "备注".to_string()]);
-        assert_eq!(p.sheets[0].rows[1], vec!["张琦".to_string(), "42.5".to_string()]);
-        assert_eq!(p.sheets[1].name, "汇总");
-        assert_eq!(p.sheets[1].rows[0], vec!["合计".to_string()]);
+        assert_eq!(p.sheets.len(), 1);
+        assert!(
+            p.sheets[0].html.contains("rowspan=\"1\"")
+                || p.sheets[0].html.contains("colspan=\"2\"")
+        );
+        assert!(p.sheets[0].html.contains("href=\"https://example.com\""));
     }
 
     #[test]
-    fn pptx_slide_text() {
-        let zip = make_zip(&[("ppt/slides/slide1.xml", SLIDES1)]);
+    fn pptx_images_tables_and_links() {
+        let zip = make_zip(&[
+            ("ppt/slides/slide1.xml", r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>标题</a:t></a:r><a:r><a:rPr><a:hlinkClick r:id="rId1"/></a:rPr><a:t>链接</a:t></a:r></a:p></p:txBody></p:sp><p:pic><p:blipFill><a:blip r:embed="rId2"/></p:blipFill></p:pic><p:graphicFrame><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>单元格</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>"#.as_bytes()),
+            ("ppt/slides/_rels/slide1.xml.rels", r#"<Relationships><Relationship Id="rId1" Type="hyperlink" Target="https://example.com" TargetMode="External"/><Relationship Id="rId2" Type="image" Target="../media/a.png"/></Relationships>"#.as_bytes()),
+            ("ppt/media/a.png", b"\x89PNG\r\n\x1a\nfake"),
+        ]);
         let p = parse("pptx", &zip).unwrap();
-        assert_eq!(p.slides.len(), 1);
-        assert_eq!(p.slides[0], vec!["第一页标题".to_string(), "要点一".to_string()]);
+        assert_eq!(p.sheets.len(), 1);
+        assert!(p.sheets[0].html.contains("data:image/png;base64,"));
+        assert!(p.sheets[0].html.contains("<table"));
+        assert!(p.sheets[0].html.contains("href=\"https://example.com\""));
+    }
+
+    #[test]
+    fn safe_links_and_relationships() {
+        assert_eq!(
+            safe_href("https://example.com"),
+            Some("https://example.com".into())
+        );
+        assert_eq!(safe_href("javascript:alert(1)"), None);
+        assert_eq!(safe_href("#bookmark"), Some("#bookmark".into()));
+        assert_eq!(
+            resolve_part("word/document.xml", "media/a.png"),
+            "word/media/a.png"
+        );
+        assert_eq!(
+            resolve_part("ppt/slides/slide1.xml", "../media/a.png"),
+            "ppt/media/a.png"
+        );
+        assert_eq!(escape("<a&b>"), "&lt;a&amp;b&gt;");
     }
 
     #[test]
     fn legacy_and_garbage() {
-        assert!(parse("doc", b"x").unwrap_err().starts_with("EXT_UNSUPPORTED"));
-        assert!(parse("xls", b"x").unwrap_err().starts_with("EXT_UNSUPPORTED"));
-        assert!(parse("docx", b"not a zip").unwrap_err().starts_with("EXT_BAD_FILE"));
-        // 合法的 zip 但缺 document.xml
-        let zip = make_zip(&[("other.xml", "<a/>")]);
-        assert!(parse("docx", &zip).unwrap_err().starts_with("EXT_BAD_FILE"));
+        for fmt in ["doc", "xls", "ppt"] {
+            assert!(parse(fmt, b"x").unwrap_err().starts_with("EXT_UNSUPPORTED"));
+        }
+        assert!(parse("docx", b"not a zip")
+            .unwrap_err()
+            .starts_with("EXT_BAD_FILE"));
     }
 
     #[test]
-    fn entity_unescape_and_cell_refs() {
-        assert_eq!(unescape("a&amp;b&lt;c&gt;d&quot;e&#65;&#x4e2d;"), "a&b<c>d\"eA中");
-        assert_eq!(unescape("100% & 200"), "100% & 200");
-        assert_eq!(col_index("A1"), Some(0));
-        assert_eq!(col_index("Z9"), Some(25));
-        assert_eq!(col_index("AA1"), Some(26));
-        assert_eq!(col_index("1"), None);
-        assert_eq!(row_index("C12"), Some(11));
-    }
-
-    #[test]
-    fn tolerant_of_broken_xml() {
-        // 未闭合的标签不应该 panic
-        let _ = runs("<t>a<t>b", "t");
-        let _ = blocks("<p><p>x</p>", "p");
-        let zip = make_zip(&[("word/document.xml", "<w:body><w:p><w:t>没闭合")]);
-        let p = parse("docx", &zip).unwrap_or_default();
-        assert!(p.blocks.is_empty() || !p.blocks.is_empty());
+    fn docx_vertical_merge_order_and_dangerous_link() {
+        let zip = make_zip(&[
+            ("word/document.xml", r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>
+            <w:p><w:r><w:t>前文</w:t></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>跨行</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B1</w:t></w:r></w:p></w:tc></w:tr>
+            <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:p><w:r><w:t>B2</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+            <w:p><w:hyperlink r:id="bad"><w:r><w:t>危险链接文字</w:t></w:r></w:hyperlink><w:r><w:t>后文</w:t></w:r></w:p>
+            </w:body></w:document>"#.as_bytes()),
+            ("word/_rels/document.xml.rels", r#"<Relationships><Relationship Id="bad" Type="hyperlink" Target="javascript:alert(1)" TargetMode="External"/></Relationships>"#.as_bytes()),
+        ]);
+        let p = parse("docx", &zip).unwrap();
+        assert!(p.html.contains("rowspan=\"2\""));
+        assert!(p.html.find("前文").unwrap() < p.html.find("跨行").unwrap());
+        assert!(p.html.find("跨行").unwrap() < p.html.find("后文").unwrap());
+        assert!(!p.html.contains("javascript:"));
+        assert!(p.html.contains("危险链接文字"));
     }
 }

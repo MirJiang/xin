@@ -949,7 +949,7 @@ pub fn ext_highlight(text: String, fmt: String) -> String {
     xin_core::preview::highlight(&text, &fmt)
 }
 
-/// Office 只读近似预览（docx 段落/表格、xlsx 单元格、pptx 文本）。
+/// Office 富内容只读预览（docx/xlsx/pptx：链接、图片、表格、合并单元格及常用格式）。
 /// 旧版 .doc/.xls/.ppt 返回 EXT_UNSUPPORTED，前端提示用系统程序打开。
 #[tauri::command]
 pub fn ext_office_preview(ctx: Ctx, id: i64) -> Result<xin_core::office::OfficePreview, String> {

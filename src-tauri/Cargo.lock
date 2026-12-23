@@ -5840,7 +5840,7 @@ dependencies = [
 
 [[package]]
 name = "xin"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -5849,6 +5849,7 @@ dependencies = [
  "notify",
  "notify-debouncer-full",
  "pulldown-cmark",
+ "quick-xml",
  "reqwest 0.12.28",
  "rusqlite",
  "semver",

@@ -7,6 +7,7 @@ import { extAssetUrl, useApp } from "../store";
 import BigFileView from "./BigFileView";
 import CodeEditor from "./CodeEditor";
 import MarkdownPreviewEditor from "./MarkdownPreviewEditor";
+import OfficePreviewView from "./OfficePreviewView";
 import { ReadonlyBox } from "./ReadonlyBox";
 
 /**
@@ -62,7 +63,6 @@ export default function FilePane({ id }: { id: number }) {
   const [rows, setRows] = useState<string[][] | null>(null);
   const [office, setOffice] = useState<OfficePreview | null>(null);
   const [officeErr, setOfficeErr] = useState<string | null>(null);
-  const [sheetIdx, setSheetIdx] = useState(0);
   const saveRef = useRef<() => void>(() => {});
   const [previewReset, setPreviewReset] = useState(0);
   const [mdSyncing, setMdSyncing] = useState(false);
@@ -231,13 +231,12 @@ export default function FilePane({ id }: { id: number }) {
     return () => window.clearInterval(timer);
   }, [bigMode, conflict, dirty, file, id, isText, load, snap]);
 
-  // Office 只读预览：内核解包 ZIP+XML，版式不保证，UI 上会写明"近似预览"
+  // Office 只读预览：保留链接、图片、表格、合并单元格及常用格式。
   useEffect(() => {
     if (file?.kind !== "office") return;
     let alive = true;
     setOffice(null);
     setOfficeErr(null);
-    setSheetIdx(0);
     api
       .extOfficePreview(id)
       .then((p) => {
@@ -535,94 +534,7 @@ export default function FilePane({ id }: { id: number }) {
                 </div>
               )}
               {!officeErr && !office && <div className="ext-empty">正在解析…</div>}
-              {office?.kind === "docx" && (
-                <div className="ext-preview">
-                  <div className="ext-doc">
-                    {office.blocks.map((b, i) =>
-                      b.type === "heading" ? (
-                        <div key={i} className={"ext-doc-h lv" + Math.min(b.level, 6)}>
-                          {b.text}
-                        </div>
-                      ) : b.type === "table" ? (
-                        <table key={i} className="ext-table">
-                          <tbody>
-                            {b.rows.map((r, ri) => (
-                              <tr key={ri}>
-                                {r.map((c, ci) => (
-                                  <td key={ci}>{c}</td>
-                                ))}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      ) : (
-                        <p key={i}>{b.text}</p>
-                      ),
-                    )}
-                    {office.blocks.length === 0 && <p className="muted">这个文档里没解析出文字。</p>}
-                  </div>
-                  <div className="ext-doc-note">
-                    近似预览：只提取文字与表格，字体/颜色/图片/版式不还原
-                    {office.truncated ? "；内容较多，已截断" : ""}
-                  </div>
-                </div>
-              )}
-              {office?.kind === "xlsx" && (
-                <div className="ext-sheet">
-                  {office.sheets.length > 1 && (
-                    <div className="ext-sheet-tabs">
-                      {office.sheets.map((s, i) => (
-                        <button
-                          key={s.name + i}
-                          className={i === sheetIdx ? "on" : ""}
-                          onClick={() => setSheetIdx(i)}
-                        >
-                          {s.name}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  <div className="ext-preview">
-                    {office.sheets[sheetIdx]?.rows.length ? (
-                      <table className="ext-table">
-                        <tbody>
-                          {office.sheets[sheetIdx].rows.map((r, ri) => (
-                            <tr key={ri}>
-                              {r.map((c, ci) => (
-                                <td key={ci}>{c}</td>
-                              ))}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    ) : (
-                      <div className="ext-empty">这张表没有内容</div>
-                    )}
-                    <div className="ext-doc-note">
-                      近似预览：只显示单元格文字{office.truncated ? "；内容较多，已截断" : ""}
-                    </div>
-                  </div>
-                </div>
-              )}
-              {office?.kind === "pptx" && (
-                <div className="ext-preview">
-                  {office.slides.map((lines, i) => (
-                    <div key={i} className="ext-slide">
-                      <div className="ext-slide-no">第 {i + 1} 页</div>
-                      {lines.length ? (
-                        lines.map((t, li) => (
-                          <p key={li} className={li === 0 ? "lead" : ""}>
-                            {t}
-                          </p>
-                        ))
-                      ) : (
-                        <p className="muted">（这页只有图形/图片）</p>
-                      )}
-                    </div>
-                  ))}
-                  <div className="ext-doc-note">近似预览：只显示每页文字，图片与版式不还原</div>
-                </div>
-              )}
+              {office && <OfficePreviewView office={office} />}
             </>
           )}
 

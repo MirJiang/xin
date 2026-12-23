@@ -4151,64 +4151,25 @@ button.primary.small {
   display: block;
 }
 
-/* Office 近似预览 */
-.ext-doc {
-  max-width: 760px;
-  margin: 0 auto;
-  font-size: 14px;
-  line-height: 1.8;
-  color: var(--ink);
-}
-.ext-doc p {
-  margin: 0.7em 0;
-  white-space: pre-wrap;
-}
-.ext-doc-h {
-  margin: 1.3em 0 0.5em;
-  font-weight: 700;
-  line-height: 1.35;
-}
-.ext-doc-h.lv1 {
-  font-size: 1.6em;
-}
-.ext-doc-h.lv2 {
-  font-size: 1.3em;
-}
-.ext-doc-h.lv3 {
-  font-size: 1.12em;
-}
-.ext-doc-h.lv4,
-.ext-doc-h.lv5,
-.ext-doc-h.lv6 {
-  font-size: 1em;
-}
-.ext-doc table.ext-table {
-  margin: 0.9em 0;
-}
-.ext-doc-note {
-  max-width: 760px;
-  margin: 24px auto 0;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-  font-size: 11.5px;
-  color: var(--ink-faint);
-}
-.ext-sheet {
+/* Office 富内容预览：内容由 Rust 生成，样式与交互仍由应用统一控制 */
+.office-preview {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
+  background: var(--panel-2);
 }
-.ext-sheet-tabs {
+.office-tabs {
   flex: 0 0 auto;
   display: flex;
   gap: 4px;
   padding: 8px 16px 0;
   overflow-x: auto;
+  border-bottom: 1px solid var(--line);
 }
-.ext-sheet-tabs button {
+.office-tabs button {
   flex: 0 0 auto;
-  padding: 3px 10px;
+  padding: 5px 12px;
   border-radius: 7px 7px 0 0;
   border: 1px solid transparent;
   border-bottom: 0;
@@ -4216,37 +4177,99 @@ button.primary.small {
   color: var(--ink-soft);
   background: transparent;
 }
-.ext-sheet-tabs button:hover {
-  background: var(--hover);
-}
-.ext-sheet-tabs button.on {
-  background: var(--panel-2);
+.office-tabs button:hover { background: var(--hover); }
+.office-tabs button.on {
+  background: var(--panel);
   border-color: var(--line);
   color: var(--ink);
   font-weight: 600;
 }
-.ext-slide {
-  max-width: 720px;
-  margin: 0 auto 14px;
-  padding: 14px 18px;
-  border-radius: 10px;
+.office-canvas {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 24px;
+}
+.office-rich { color: var(--ink); font-size: 14px; line-height: 1.65; }
+.office-rich * { box-sizing: border-box; }
+.office-document {
+  max-width: 820px;
+  min-height: 100%;
+  margin: 0 auto;
+  padding: 36px 42px;
+  background: var(--panel);
   border: 1px solid var(--line);
-  background: var(--panel-2);
+  border-radius: 12px;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 4%);
 }
-.ext-slide p {
-  margin: 0.4em 0;
-  font-size: 13.5px;
-  line-height: 1.7;
+.office-document h1, .office-document h2, .office-document h3, .office-document h4 {
+  margin: 1.1em 0 .5em;
+  line-height: 1.3;
 }
-.ext-slide p.lead {
-  font-size: 15px;
-  font-weight: 600;
-  margin-bottom: 0.6em;
+.office-document h1 { font-size: 1.8em; }
+.office-document h2 { font-size: 1.45em; }
+.office-document h3 { font-size: 1.2em; }
+.office-document h4 { font-size: 1.05em; }
+.office-page { margin: 0 auto; }
+.office-link { color: #3569c8; text-decoration: underline; cursor: pointer; }
+.office-image { display: inline-block; vertical-align: middle; margin: .3em 0; }
+.office-table-wrap { overflow-x: auto; margin: .8em 0; }
+.office-rich table { border-collapse: collapse; max-width: 100%; }
+.office-rich table td, .office-rich table th {
+  border: 1px solid var(--line);
+  padding: 5px 9px;
+  vertical-align: top;
+  min-width: 24px;
 }
-.ext-slide-no {
+.office-rich table img { max-width: 100%; height: auto; }
+.xlsx-preview { width: max-content; min-width: 100%; }
+.xlsx-table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.xlsx-table { background: var(--panel); }
+.xlsx-table td { min-width: 28px; max-width: 600px; }
+.xlsx-table code { font-size: .92em; color: var(--ink-soft); white-space: pre-wrap; }
+.xlsx-drawings { display: flex; flex-wrap: wrap; gap: 16px; padding: 18px 0; }
+.xlsx-image { margin: 0; max-width: 360px; }
+.xlsx-image figcaption { margin-top: 4px; font-size: 11px; color: var(--ink-faint); }
+.office-pptx-slide { box-shadow: 0 3px 18px rgb(0 0 0 / 10%); border-radius: 8px; overflow: hidden; }
+.office-pptx-shape, .office-pptx-picture { overflow: hidden; }
+.office-pptx-text { font-family: "Microsoft YaHei", "PingFang SC", Arial, sans-serif; }
+.office-pptx-paragraph { overflow-wrap: anywhere; }
+.office-pptx-table-wrap { overflow: hidden; }
+.office-pptx-table-wrap td { overflow: hidden; }
+.office-notes summary { cursor: pointer; font-weight: 600; margin-bottom: 4px; }
+.office-bold { font-weight: 700; }
+.office-italic { font-style: italic; }
+.office-underline { text-decoration: underline; }
+.office-strike { text-decoration: line-through; }
+.office-tab { white-space: pre; }
+.office-list { display: flex; align-items: flex-start; gap: 6px; margin: .25em 0; }
+.office-list-label { flex: 0 0 1em; text-align: center; }
+.office-list-body { flex: 1 1 auto; margin: 0; padding-left: 1.4em; }
+.office-page-break { border: 0; border-top: 1px dashed var(--line); margin: 20px 0; }
+.office-page-break::after { content: "分页"; display: block; margin-top: 5px; font-size: 10px; color: var(--ink-faint); }
+.office-unsupported { display: inline-block; padding: 4px 8px; border: 1px dashed var(--line); border-radius: 6px; color: var(--ink-soft); font-size: 12px; }
+.office-note-ref { font-size: .75em; }
+.office-notes { margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 12px; }
+.office-doc-header { padding-bottom: 12px; margin-bottom: 16px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--ink-soft); }
+.office-preview-note {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 16px;
+  border-top: 1px solid var(--line);
   font-size: 11px;
   color: var(--ink-faint);
-  margin-bottom: 6px;
+  background: var(--panel);
+}
+.office-warning { display: flex; align-items: center; gap: 7px; padding: 8px 16px; font-size: 12px; color: #a56612; background: rgb(245 158 11 / 8%); }
+.office-warnings { flex: 0 0 auto; padding: 6px 16px; font-size: 11.5px; color: var(--ink-soft); border-top: 1px solid var(--line); }
+.office-warnings summary { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.office-warnings ul { margin: 6px 0; padding-left: 28px; }
+@media (max-width: 760px) {
+  .office-canvas { padding: 10px; }
+  .office-document { padding: 20px 16px; }
+  .office-preview-note { flex-direction: column; gap: 3px; }
 }
 
 /* 接入的文件夹树 */

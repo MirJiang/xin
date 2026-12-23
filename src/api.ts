@@ -237,24 +237,19 @@ export interface OpenTab {
   active: boolean;
 }
 
-/** Office 只读近似预览（内核解析 ZIP+XML，不保证版式） */
-export type DocBlock =
-  | { type: "heading"; level: number; text: string }
-  | { type: "paragraph"; text: string }
-  | { type: "table"; rows: string[][] };
-
 export interface OfficeSheet {
   name: string;
-  rows: string[][];
+  html: string;
 }
 
+/** Office 富内容只读预览：HTML 由 Rust 从包内 XML 生成，不加载外部资源 */
 export interface OfficePreview {
-  /** docx | xlsx | pptx */
+  /** docx | xlsx | pptx；保留链接、图片、表格、合并单元格与常用格式，不保证分页版式 */
   kind: string;
-  blocks: DocBlock[];
+  html: string;
   sheets: OfficeSheet[];
-  slides: string[][];
   truncated: boolean;
+  warnings: string[];
 }
 
 export interface AssetsInfo {

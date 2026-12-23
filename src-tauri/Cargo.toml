@@ -1,6 +1,6 @@
 [package]
 name = "xin"
-version = "0.2.9"
+version = "0.2.10"
 description = "Lightweight local-first notes & tasks (clean-room AppFlowy alternative)"
 license = "MIT"
 edition = "2021"
@@ -35,6 +35,8 @@ ed25519-dalek = "2"
 sha2 = "0.10"
 base64 = "0.22"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# OOXML 预览的结构化 XML 解析（已在离线依赖树中）
+quick-xml = "0.42"
 semver = "1"
 # 外部文件：GBK/UTF-16 等编码的探测与转换（已经是 reqwest 的传递依赖，离线可用）
 encoding_rs = "0.8"
