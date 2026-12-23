@@ -42,6 +42,9 @@ node scripts\mcp-test.cjs                       # 页面/搜索 MCP 回归
 node scripts\p2-task-test.cjs                   # 数据域任务工具回归
 ```
 
+> `--bridge` 默认使用 `%TEMP%\xin-bridge-<pid>` 隔离配置，浏览器测试不会改写真实工作区。
+> 只有显式设置 `XIN_DATA_DIR=%APPDATA%\xin` 时，桥接进程才会读取/保存真实配置。
+
 **MCP 是独立进程**：`xin-mcp.exe` 和 GUI 共享 `xin-core` 库，但生命周期分开。GUI 的
 `--mcp` 只保留为旧配置的回退，不再推荐。设置 → MCP → 一键复制配置会指向
 `%LOCALAPPDATA%\xin\mcp\run\xin-mcp.exe`——这是 app 启动时暂存的稳定副本，所以：

@@ -98,3 +98,9 @@ DOM 断言结果：
 - 所有外链必须经过 `safe_href`；所有图片必须经过 `Package::image`。
 - `quick-xml` 0.42 会把实体引用拆成 `Event::GeneralRef`，修改 XML 解析器时务必保留该分支及实体回归测试。
 - 前端 `sanitizeOfficeHtml` 是第二道防线，不能因为 Rust 已转义而移除。
+
+## 7. 2026-12-23 验证事故与防护
+
+本轮浏览器验证最初直接启动 `xin.exe --bridge`，随后调用 `workspace_open` 指向临时工作区。该 API 会保存真实 `%APPDATA%\xin\config.json`，验证结束又清理了临时目录，导致 v0.2.10 更新后打开空工作区。**更新本身只替换 exe，没有删除数据**；原工作区 `C:\Users\m1563\Documents\XinWorkspace` 及数据库（1 页面、25 会话、42 消息）完整保留，配置已备份并恢复，Xin 已重开。
+
+后续 `--bridge` 在未设置 `XIN_DATA_DIR` 时自动使用 `%TEMP%\xin-bridge-<pid>` 隔离配置；只有显式设置 `XIN_DATA_DIR=%APPDATA%\xin` 才允许访问真实配置。所有浏览器验证必须先设置隔离数据目录，禁止对真实配置调用 `workspace_open`。

@@ -14,7 +14,11 @@ fn main() {
     // Machine-readable identity for scripts and for the update verifier. Like
     // `xin-mcp --version`, this must not touch the workspace or the config file.
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("xin {} ({})", env!("CARGO_PKG_VERSION"), xin_core::mcp_host::build_id());
+        println!(
+            "xin {} ({})",
+            env!("CARGO_PKG_VERSION"),
+            xin_core::mcp_host::build_id()
+        );
         return;
     }
     if let Some(i) = args.iter().position(|a| a == "--verify-manifest") {
@@ -48,6 +52,20 @@ fn main() {
     // Web/dev bridge: `xin.exe --bridge [port]` (frontend in plain browser, CDP-testable).
     if let Some(i) = args.iter().position(|a| a == "--bridge") {
         let port: u16 = args.get(i + 1).and_then(|p| p.parse().ok()).unwrap_or(8788);
+        // 浏览器验证默认使用隔离配置，绝不能改写用户真实工作区。
+        // 需要显式访问真实配置时，调用方设置 XIN_DATA_DIR=%APPDATA%\xin opt-in。
+        if std::env::var_os("XIN_DATA_DIR").is_none() {
+            let dir = std::env::temp_dir().join(format!("xin-bridge-{}", std::process::id()));
+            if let Err(error) = std::fs::create_dir_all(&dir) {
+                eprintln!(
+                    "bridge: cannot create isolated data dir {}: {error}",
+                    dir.display()
+                );
+                std::process::exit(2);
+            }
+            std::env::set_var("XIN_DATA_DIR", &dir);
+            eprintln!("bridge: isolated data dir: {}", dir.display());
+        }
         bridge::run_bridge(core::Core::load(), port);
         return;
     }
